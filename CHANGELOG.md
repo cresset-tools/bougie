@@ -5,40 +5,6 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.58.2](https://github.com/cresset-tools/bougie/compare/bougie-v0.58.1...bougie-v0.58.2) (2026-12-01)
-
-
-### Bug Fixes
-
-* **bougie:** keep forwarding php-fpm output past a line cut mid-character ([3629500](https://github.com/cresset-tools/bougie/commit/362950019991533c2f65e7645e0053d41c3134bf))
-* **bougie:** stop the dev server deadlocking when generated/code is re-armed ([53fc85a](https://github.com/cresset-tools/bougie/commit/53fc85a200c0fce45fb9d8f0af341bd2460ff430))
-
-## [0.58.1](https://github.com/cresset-tools/bougie/compare/bougie-v0.58.0...bougie-v0.58.1) (2026-12-01)
-
-
-### Bug Fixes
-
-* **bougie:** default rabbitmq to 4.2.9, the version the index publishes ([9ffed36](https://github.com/cresset-tools/bougie/commit/9ffed3628dfd7d6248280a0e06ba26a2138553b6))
-
-## [0.58.0](https://github.com/cresset-tools/bougie/compare/bougie-v0.57.2...bougie-v0.58.0) (2026-12-01)
-
-
-### Features
-
-* **bougie:** install extensions a manifest lists under requires ([9779f0f](https://github.com/cresset-tools/bougie/commit/9779f0f04c8048038faaa4dfa389e8aec29860c0))
-* **bougie:** keep projects' OpenSearch data across version changes ([acabbd5](https://github.com/cresset-tools/bougie/commit/acabbd515626f5ac13ee3f5a4ae79bdd5a08fee4))
-* **bougie:** offer OpenSearch 3.10.1 as a service version ([3a08092](https://github.com/cresset-tools/bougie/commit/3a080922ef764ffaf5f94204251fde1cb31f7676))
-
-
-### Bug Fixes
-
-* **daemon:** never publish or use a partial credential key ([8524263](https://github.com/cresset-tools/bougie/commit/8524263d1aa59893936d2184899b215bf410d773))
-* **deps:** bump curve25519-dalek to 5.1.0 (RUSTSEC-2026-0620) ([6f122a7](https://github.com/cresset-tools/bougie/commit/6f122a78bb548325eb1d80caeb597a0c6f2f9ce3))
-* **fs:** shared atomic-write helper with unique temp names ([e22bdd2](https://github.com/cresset-tools/bougie/commit/e22bdd27038264b4dc020829d2909450efc98305))
-* replace in-place rewrites with atomic writes ([3c5530b](https://github.com/cresset-tools/bougie/commit/3c5530b4c880c37e87270df47ecbee6c015ca101))
-* **service:** replace mariadb client option file atomically ([c15d492](https://github.com/cresset-tools/bougie/commit/c15d49256460f3b65bbb87610ce3f9115a7763bc))
-* **shim:** lift CLI memory_limit via scan dir, not argv ([8d5f960](https://github.com/cresset-tools/bougie/commit/8d5f960d1945e132ad1fe1eb02ee2d206bdd9c80))
-
 ## [0.57.2](https://github.com/cresset-tools/bougie/compare/bougie-v0.57.1...bougie-v0.57.2) (2026-11-27)
 
 

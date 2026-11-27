@@ -23,7 +23,7 @@ const PATH_SEP: &str = ";";
 pub fn resolve_php_bin(project_root: &Path) -> Option<PathBuf> {
     let paths = Paths::from_env().ok()?;
     let (version, flavor) = read_project_resolved(project_root).ok()?;
-    let install = bougie_fs::store::project_install_dir(&paths, project_root, &version, &flavor);
+    let install = paths.installs().join(format!("{version}-{flavor}"));
     #[cfg(unix)]
     let php_bin = install.join("bin").join("php");
     #[cfg(not(unix))]
@@ -107,7 +107,7 @@ pub fn service_env(project_root: &Path) -> Vec<(String, String)> {
     #[cfg(unix)]
     {
         if let Ok(paths) = Paths::from_env()
-            && crate::commands::service::client::daemon_present(&paths)
+            && paths.bougied_sock().exists()
         {
             return fetch_service_env(&paths, project_root);
         }

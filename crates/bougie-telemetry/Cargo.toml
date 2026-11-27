@@ -12,7 +12,6 @@ authors.workspace = true
 bougie-errors = { workspace = true }
 bougie-fs = { workspace = true }
 bougie-paths = { workspace = true }
-bougie-platform = { workspace = true }
 
 # Crash-lane frame capture. std's backtrace frame API is unstable;
 # this crate also yields module-relative offsets for the stripped
