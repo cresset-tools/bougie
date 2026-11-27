@@ -123,15 +123,8 @@ pub fn create_link_into(outer_root: &Path, link_into: &str, inner_root: &Path) -
             link.display()
         )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            #[cfg(unix)]
-            let made = std::os::unix::fs::symlink(&target, &link);
-            // `link_into` always names a directory (a bundled runtime such
-            // as a JDK). Directory symlinks need Developer Mode or admin
-            // on Windows; a failure surfaces as the error below rather
-            // than being swallowed, matching `bougie-installer`.
-            #[cfg(windows)]
-            let made = std::os::windows::fs::symlink_dir(&target, &link);
-            made.wrap_err_with(|| format!("symlinking {} → {}", link.display(), target.display()))
+            std::os::unix::fs::symlink(&target, &link)
+                .wrap_err_with(|| format!("symlinking {} → {}", link.display(), target.display()))
         }
         Err(e) => Err(eyre!("stat {}: {e}", link.display())),
     }
@@ -196,10 +189,6 @@ mod tests {
 
     // ---------- create_link_into (Phase 2) ----------
 
-    #[cfg_attr(
-        windows,
-        ignore = "directory symlinks need Developer Mode or admin on Windows"
-    )]
     #[test]
     fn create_link_into_links_inner_at_one_segment() {
         let td = tempfile::TempDir::new().unwrap();
@@ -221,10 +210,6 @@ mod tests {
         assert!(link.join("bin/java").exists());
     }
 
-    #[cfg_attr(
-        windows,
-        ignore = "directory symlinks need Developer Mode or admin on Windows"
-    )]
     #[test]
     fn create_link_into_handles_nested_link_path() {
         // `link_into = "runtime/jdk"` → link lives two levels deep
@@ -261,10 +246,6 @@ mod tests {
         assert_eq!(count, 0);
     }
 
-    #[cfg_attr(
-        windows,
-        ignore = "directory symlinks need Developer Mode or admin on Windows"
-    )]
     #[test]
     fn create_link_into_is_idempotent() {
         let td = tempfile::TempDir::new().unwrap();

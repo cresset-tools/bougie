@@ -31,6 +31,7 @@ pub enum Role {
     /// portable `#!/usr/bin/env -S bougie run --script` can't be used).
     /// Routes straight to `bougie run --script <script> [args]`.
     ScriptRun,
+    #[cfg(unix)]
     Bougied,
     #[cfg(unix)]
     Babysit,
@@ -53,6 +54,7 @@ impl Role {
             Self::Composer => "composer",
             Self::Unzip => "unzip",
             Self::ScriptRun => "bougie-run",
+            #[cfg(unix)]
             Self::Bougied => "bougied",
             #[cfg(unix)]
             Self::Babysit => "bougie-babysit",
@@ -60,25 +62,6 @@ impl Role {
             Self::ServiceClient { tool, .. } => tool,
         }
     }
-}
-
-/// Hidden first argument that selects the `bougied` role: `bougie
-/// __bougied`. The CLI spawns the daemon this way on Windows, where
-/// `std::process::Command` can't override argv[0]. (An env var would
-/// leak into every process the daemon later spawns, and a separate
-/// `bougied.exe` link would go stale after `bougie self update`.)
-/// Accepted on Unix too, so either spelling starts the daemon anywhere.
-pub const BOUGIED_ARG: &str = "__bougied";
-
-/// Role for this process: from argv[0] (the shim symlinks and links),
-/// else `Bougied` when the first argument is [`BOUGIED_ARG`].
-pub fn role_from_args(args: &[std::ffi::OsString]) -> Option<Role> {
-    let argv0 = args.first()?;
-    if let Some(role) = role_from_argv0(argv0) {
-        return Some(role);
-    }
-    (args.get(1).map(std::ffi::OsString::as_os_str) == Some(OsStr::new(BOUGIED_ARG)))
-        .then_some(Role::Bougied)
 }
 
 pub fn role_from_argv0(argv0: &OsStr) -> Option<Role> {
@@ -102,6 +85,7 @@ pub fn role_from_argv0(argv0: &OsStr) -> Option<Role> {
         "composer" => Some(Role::Composer),
         "unzip" => Some(Role::Unzip),
         "bougie-run" => Some(Role::ScriptRun),
+        #[cfg(unix)]
         "bougied" => Some(Role::Bougied),
         #[cfg(unix)]
         "bougie-babysit" => Some(Role::Babysit),
@@ -122,33 +106,18 @@ pub fn role_from_argv0(argv0: &OsStr) -> Option<Role> {
     }
 }
 
-/// `PHP_INI_SCAN_DIR` for a **system** CLI php: bougie's `cli-defaults/`
-/// layer (the memory-limit lift), then PHP's compile-time scan dir — or
-/// the caller's own `PHP_INI_SCAN_DIR`, when one is set. An empty entry
-/// stands for the compile-time dir (PHP ≥ 7.2), so the system build
-/// keeps loading its own conf.d, and its fragments can still override
-/// the lift (later dirs win per directive).
-///
-/// The lift goes through the environment, never argv: a `-d` flag would
-/// change the command line other tools match on (Magento's
-/// `PublisherConsumerController` greps `ps` for the exact consumer
-/// command it started), and child PHPs never inherit it. Returns `None`
-/// when the layer is unavailable or already present — a nested shim
-/// call inherits the parent's value.
-fn system_php_scan_dir(defaults: &Path, existing: Option<&OsStr>) -> Option<std::ffi::OsString> {
-    #[cfg(windows)]
-    const SEP: &str = ";";
-    #[cfg(not(windows))]
-    const SEP: &str = ":";
-    let existing = existing.unwrap_or_default();
-    let already = std::env::split_paths(existing).any(|dir| dir == defaults);
-    if already {
-        return None;
+/// Ini overrides bougie injects ahead of the caller's args, for the
+/// **CLI** `php` role only (never `php-fpm`, which keeps the server's
+/// configured limits). Today: lift the memory limit — Magento's
+/// `bin/magento` and Composer routinely blow past php.ini's 128M default,
+/// and `memory_limit=-1` is Magento's own CLI recommendation. Prepended,
+/// so a caller's explicit `-d memory_limit=…` overrides it (PHP uses the
+/// last value given for a directive).
+fn cli_php_prelude_args(role: Role) -> &'static [&'static str] {
+    match role {
+        Role::Php => &["-d", "memory_limit=-1"],
+        _ => &[],
     }
-    let mut joined = std::ffi::OsString::from(defaults.as_os_str());
-    joined.push(SEP);
-    joined.push(existing);
-    Some(joined)
 }
 
 /// Read `<project>/vendor/bougie/state/resolved`, locate the install in
@@ -170,8 +139,8 @@ pub fn exec(role: Role) -> Result<ExitCode> {
 
     // The bougied role is also project-agnostic: it's a per-user
     // long-lived supervisor, not bound to any single project. The CLI
-    // auto-spawns it via `current_exe()` with argv[0] = "bougied" on Unix,
-    // or with the [`BOUGIED_ARG`] first argument on Windows.
+    // auto-spawns it via `current_exe()` with argv[0] = "bougied".
+    #[cfg(unix)]
     if role == Role::Bougied {
         let paths = Paths::from_env()?;
         return bougie_daemon::daemon::run(paths);
@@ -232,10 +201,9 @@ pub fn exec(role: Role) -> Result<ExitCode> {
     // System PHP: a `resolved-php-path` marker means sync selected a
     // system interpreter rather than a bougie-managed install. Exec it
     // directly — there is no install tree, and bougie deliberately does
-    // not point PHP_INI_SCAN_DIR at the project conf.d (it can't load its
-    // ABI-controlled extensions onto a foreign build, so the system PHP
-    // keeps its own conf.d intact; only the CLI memory-limit layer is
-    // added in front of it).
+    // not set PHP_INI_SCAN_DIR (it can't load its ABI-controlled
+    // extensions onto a foreign build, so the system PHP keeps its own
+    // conf.d intact).
     if let Some(system_php) = bougie_fs::state::read_project_resolved_php_path(&project_root) {
         return exec_system_php(role, &system_php, args);
     }
@@ -249,7 +217,7 @@ pub fn exec(role: Role) -> Result<ExitCode> {
     })?;
 
     let paths = Paths::from_env()?;
-    let install = bougie_fs::store::project_install_dir(&paths, &project_root, &version, &flavor);
+    let install = paths.installs().join(format!("{version}-{flavor}"));
     // Honor an active xdebug session signalled by the parent's
     // XDEBUG_SESSION env var: include the project's debug overlay
     // dir in PHP_INI_SCAN_DIR so xdebug.so loads for this exec.
@@ -272,8 +240,10 @@ pub fn exec(role: Role) -> Result<ExitCode> {
                 ));
             }
             let mut cmd = std::process::Command::new(&bin);
-            // The CLI memory-limit lift rides in `scan_dir`
-            // (`cli-defaults/`), not argv — see `system_php_scan_dir`.
+            // CLI-only ini defaults (never FPM) — prepended so a caller's
+            // explicit `-d …` still wins (PHP takes the last value for a
+            // directive).
+            cmd.args(cli_php_prelude_args(role));
             cmd.args(&args)
                 .env("PHP_INI_SCAN_DIR", &scan_dir)
                 .env("PHP_BINARY", &bin);
@@ -287,6 +257,7 @@ pub fn exec(role: Role) -> Result<ExitCode> {
         Role::Composer => unreachable!("composer role handled above"),
         Role::Unzip => unreachable!("unzip role handled above"),
         Role::ScriptRun => unreachable!("bougie-run role handled above"),
+        #[cfg(unix)]
         Role::Bougied => unreachable!("bougied role handled above"),
         #[cfg(unix)]
         Role::Babysit => unreachable!("babysit role handled above"),
@@ -298,8 +269,7 @@ pub fn exec(role: Role) -> Result<ExitCode> {
 /// Exec a **system** PHP for the `php` / `php-fpm` role. `system_php`
 /// is the absolute path to the system `php` binary recorded in
 /// `resolved-php-path`; the `php-fpm` role resolves a sibling `php-fpm`
-/// next to it. CLI `php` gets only bougie's `cli-defaults/` layer ahead
-/// of its own scan dir (see [`system_php_scan_dir`]); FPM gets nothing.
+/// next to it. No `PHP_INI_SCAN_DIR` is set (see [`exec`]).
 fn exec_system_php(
     role: Role,
     system_php: &Path,
@@ -325,15 +295,8 @@ fn exec_system_php(
         ));
     }
     let mut cmd = std::process::Command::new(&bin);
+    cmd.args(cli_php_prelude_args(role));
     cmd.args(&args).env("PHP_BINARY", &bin);
-    // CLI only: FPM keeps the server's configured limits.
-    if role == Role::Php
-        && let Some(defaults) = Paths::from_env().ok().and_then(|p| p.ensure_cli_defaults())
-        && let Some(scan_dir) =
-            system_php_scan_dir(&defaults, std::env::var_os("PHP_INI_SCAN_DIR").as_deref())
-    {
-        cmd.env("PHP_INI_SCAN_DIR", scan_dir);
-    }
     #[cfg(unix)]
     cmd.arg0(&bin);
     run_and_propagate(cmd, role.name())
@@ -484,29 +447,13 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
 
-    #[cfg(unix)]
     #[test]
-    fn system_php_scan_dir_layers_defaults_before_compile_time_dir() {
-        let defaults = Path::new("/home/u/.local/share/bougie/cli-defaults");
-        // No caller value: the trailing empty entry is PHP's
-        // compile-time scan dir, so the distro's conf.d still loads.
-        assert_eq!(
-            system_php_scan_dir(defaults, None).unwrap(),
-            OsString::from("/home/u/.local/share/bougie/cli-defaults:")
-        );
-        // A caller's own scan dir is kept, after the lift.
-        assert_eq!(
-            system_php_scan_dir(defaults, Some(OsStr::new("/etc/php/custom"))).unwrap(),
-            OsString::from("/home/u/.local/share/bougie/cli-defaults:/etc/php/custom")
-        );
-        // A nested shim call inherits the layer; don't stack it again.
-        assert_eq!(
-            system_php_scan_dir(
-                defaults,
-                Some(OsStr::new("/home/u/.local/share/bougie/cli-defaults:"))
-            ),
-            None
-        );
+    fn cli_php_lifts_memory_limit_but_not_fpm() {
+        // CLI php gets an unlimited memory_limit prepended; FPM gets
+        // nothing (keeps the server's configured limit).
+        assert_eq!(cli_php_prelude_args(Role::Php), &["-d", "memory_limit=-1"]);
+        assert!(cli_php_prelude_args(Role::PhpFpm).is_empty());
+        assert!(cli_php_prelude_args(Role::Composer).is_empty());
     }
 
     #[test]
@@ -573,24 +520,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn bougied_arg_selects_the_daemon_role() {
-        let args = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
-        assert_eq!(
-            role_from_args(&args(&["bougie", BOUGIED_ARG])),
-            Some(Role::Bougied)
-        );
-        // Only as the first argument: anywhere else it belongs to a
-        // subcommand (or is a typo) and must reach clap untouched.
-        assert_eq!(role_from_args(&args(&["bougie", "run", BOUGIED_ARG])), None);
-        assert_eq!(role_from_args(&args(&["bougie"])), None);
-        // argv[0] roles still win.
-        assert_eq!(
-            role_from_args(&args(&["php", BOUGIED_ARG])),
-            Some(Role::Php)
-        );
-    }
-
+    #[cfg(unix)]
     #[test]
     fn detects_bougied_role() {
         assert_eq!(

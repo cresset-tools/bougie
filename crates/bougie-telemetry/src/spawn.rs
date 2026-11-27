@@ -80,9 +80,6 @@ pub fn maybe_spawn_flush(cache_root: &Path, today: &str) {
         // needed on Windows).
         cmd.creation_flags(0x0800_0000 | 0x0000_0200 | 0x0000_4000);
     }
-    // Don't hand the child our stdio: on Windows it would otherwise keep
-    // a captured stdout pipe open after we exit.
-    bougie_platform::process::stop_stdio_inheritance();
     match cmd.spawn() {
         // Not waited on: the child outlives this invocation by design
         // (Unix: reparented to init once we exit; it setsids itself).

@@ -84,7 +84,7 @@ bougie-fs = { workspace = true }
 # member-level `default-features = false` overrides when the workspace
 # entry has defaults on. Carries its own annotated version literal
 # (release-please rewrites it) since it bypasses the workspace entry.
-bougie-index = { path = "../bougie-index", version = "0.58.2", default-features = false } # x-release-please-version
+bougie-index = { path = "../bougie-index", version = "0.57.2", default-features = false } # x-release-please-version
 bougie-installer = { workspace = true }
 composer-installers = { workspace = true }
 bougie-lock = { workspace = true }
@@ -115,21 +115,16 @@ hickory-resolver = { version = "0.26", default-features = false, features = ["sy
 # on Unix cargo unions these features with the daemon/share block's.
 tokio = { version = "1", default-features = false, features = ["rt", "time"] }
 
-# `bougied` builds everywhere: on Windows it serves the daemon-level IPC
-# methods over a named pipe (no service supervision yet; see
-# bougie-daemon's `daemon/windows.rs`). The supervisor half of the crate
-# is `cfg(unix)` internally.
-bougie-daemon = { workspace = true }
-
-# `bougie-babysit` (the per-service process-group owner) and the recipe
-# engine rely on Unix-only APIs (POSIX signals, process groups,
-# utimensat, /bin/sh). Gating the deps means Windows builds
+# `bougied` (process supervisor) and the recipe engine rely on Unix-only
+# APIs (domain sockets, POSIX signals, sandbox-run's Landlock/SBPL
+# backends, utimensat, /bin/sh). Gating the deps means Windows builds
 # skip the crates entirely. `bougie-server` is now cross-platform
 # (Windows replaces php-fpm with `php-cgi.exe -b 127.0.0.1:<port>` and
 # uses named pipes for the control endpoint) and stays in the regular
 # [dependencies] block above.
 [target.'cfg(unix)'.dependencies]
 bougie-babysit = { workspace = true }
+bougie-daemon = { workspace = true }
 bougie-recipe = { workspace = true }
 # `bougie share`'s tunnel client + the async runtime it drives (a foreground
 # tunnel that ends on Ctrl-C). Unix-only alongside the daemon it serves through.
