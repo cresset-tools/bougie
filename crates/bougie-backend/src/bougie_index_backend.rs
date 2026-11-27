@@ -11,22 +11,22 @@
 //! cache root path, and a target-triple string. Re-use the same
 //! instance for back-to-back resolves to avoid re-fetching the root.
 
-use super::{BlobRef, ClosureRef, ExtRecipe, LockedArtifact, PhpRecipe, build_http_client};
+use super::{BlobRef, ClosureRef, ExtRecipe, PhpRecipe, build_http_client};
 use bougie_errors::BougieError;
 use bougie_fetch::ArchiveKind;
 use bougie_index::host_to_dirname;
-use bougie_index::wire::{Artifact, Manifest, Root, Section};
+use bougie_index::wire::Root;
 use bougie_index::{
     build_verifier,
     fetch::{
-        fetch_manifest, fetch_root, fetch_section, fetch_snapshot_section, read_cached_manifest,
-        read_cached_root, read_cached_section,
+        fetch_manifest, fetch_root, fetch_section, read_cached_manifest, read_cached_root,
+        read_cached_section,
     },
 };
 use bougie_paths::Paths;
 use bougie_resolver::{ResolveOptions, Selected, resolve_extension, resolve_php};
 use bougie_version::request::{Flavor, VersionLike};
-use bougie_version::version::{PartialVersion, Version};
+use bougie_version::version::PartialVersion;
 use eyre::{Result, eyre};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -157,59 +157,21 @@ impl super::Backend for BougieIndexBackend {
         // traversal) is enforced separately.
         manifest.validate()?;
 
-        Ok(php_recipe(
-            &manifest,
-            selected.version,
+        Ok(PhpRecipe {
+            version: selected.version,
             flavor,
-            selected.frozen_warning,
-            selected.yanked_warning,
-            &selected.artifact.manifest.sha256,
-        ))
-    }
-
-    fn resolve_php_locked(
-        &self,
-        _spec: &VersionLike,
-        flavor: Flavor,
-        locked: &LockedArtifact<'_>,
-    ) -> Result<PhpRecipe> {
-        let found = self.locate_locked(SECTION_NAME, locked)?;
-        let version: Version = found.manifest.version.parse().map_err(|e| {
-            eyre!(
-                "manifest {} carries an unparseable version {:?}: {e}",
-                found.manifest.tag,
-                found.manifest.version
-            )
-        })?;
-        Ok(php_recipe(
-            &found.manifest,
-            version,
-            flavor,
-            found.frozen,
-            found.yanked,
-            locked.manifest_sha256,
-        ))
-    }
-
-    fn resolve_extension_locked(
-        &self,
-        name: &str,
-        php_minor: PartialVersion,
-        flavor: Flavor,
-        _version_pin: &str,
-        locked: &LockedArtifact<'_>,
-    ) -> Result<ExtRecipe> {
-        let found = self.locate_locked(&format!("extension/{name}"), locked)?;
-        let version = found.manifest.version.clone();
-        ext_recipe(
-            &found.manifest,
-            version,
-            php_minor,
-            flavor,
-            found.frozen,
-            found.yanked,
-            locked.manifest_sha256,
-        )
+            blob: BlobRef {
+                url: manifest.blob.url.clone(),
+                sha256: manifest.blob.sha256.clone(),
+                size: manifest.blob.size,
+                archive: ArchiveKind::TarZst,
+                // Interpreter tarballs wrap their contents in `install/`.
+                strip_prefix: "install".to_owned(),
+            },
+            frozen_warning: selected.frozen_warning,
+            yanked_warning: selected.yanked_warning,
+            manifest_sha256: Some(selected.artifact.manifest.sha256.clone()),
+        })
     }
 
     fn resolve_extension(
@@ -267,223 +229,40 @@ impl super::Backend for BougieIndexBackend {
             )?
         };
         manifest.validate()?;
-        ext_recipe(
-            &manifest,
-            selected.artifact.version.clone(),
+        let ext_ref = manifest.extension.as_ref().ok_or_else(|| {
+            eyre!(
+                "manifest for {} is missing the `extension` field — \
+                 publisher bug: an extension-kind manifest must declare its `.so` path",
+                manifest.tag
+            )
+        })?;
+
+        Ok(ExtRecipe {
+            name: manifest.name.clone(),
+            version: selected.artifact.version.clone(),
             php_minor,
             flavor,
-            selected.frozen_warning,
-            selected.yanked_warning,
-            &selected.artifact.manifest.sha256,
-        )
+            blob: BlobRef {
+                url: manifest.blob.url.clone(),
+                sha256: manifest.blob.sha256.clone(),
+                size: manifest.blob.size,
+                archive: ArchiveKind::TarZst,
+                // Per-extension tarballs ship `lib/extensions/<api>/<name>.so`
+                // at the top level — no wrapping directory to strip.
+                strip_prefix: String::new(),
+            },
+            artifact_rel: PathBuf::from(&ext_ref.path),
+            load: ext_ref.load,
+            closure: manifest.closure.iter().map(ClosureRef::from).collect(),
+            // bougie-index extensions get their dep closure via
+            // install_closure_peers + RPATH; no PATH augmentation
+            // needed at run time.
+            needs_store_on_path: false,
+            frozen_warning: selected.frozen_warning,
+            yanked_warning: selected.yanked_warning,
+            manifest_sha256: Some(selected.artifact.manifest.sha256.clone()),
+        })
     }
-}
-
-/// The manifest a lock pins, plus the live index's flags for it (both
-/// false when the live index no longer lists it).
-struct LockedManifest {
-    manifest: Manifest,
-    frozen: bool,
-    yanked: bool,
-}
-
-impl BougieIndexBackend {
-    /// The live index's section `section_name` for this target.
-    fn live_section(&self, section_name: &str) -> Result<Section> {
-        let root = self.root()?;
-        let section_ref = root
-            .targets
-            .get(&self.target)
-            .and_then(|t| t.sections.get(section_name))
-            .ok_or_else(|| {
-                eyre!(
-                    "the index at {} has no `{section_name}` section under target {}",
-                    self.host,
-                    self.target
-                )
-            })?;
-        if self.offline {
-            read_cached_section(&self.cache_root, &section_ref.sha256)
-        } else {
-            fetch_section(
-                &self.client,
-                &self.host,
-                &self.cache_root,
-                &root.version,
-                &self.target,
-                section_name,
-                &section_ref.sha256,
-            )
-        }
-    }
-
-    /// Find the manifest whose sha256 a lock pins. In order: the local
-    /// cache, the live index's row for that digest, the path the lock
-    /// recorded, and the lock's snapshot of the section. The first
-    /// manifest whose bytes hash to the pinned digest wins, so a path
-    /// that now serves something else (a republished tag) is skipped.
-    fn locate_locked(
-        &self,
-        section_name: &str,
-        locked: &LockedArtifact<'_>,
-    ) -> Result<LockedManifest> {
-        let sha = locked.manifest_sha256;
-        // The live row, if any, also says whether the artifact is yanked.
-        let live_row: Option<Artifact> = self
-            .live_section(section_name)
-            .ok()
-            .and_then(|s| s.artifacts.into_iter().find(|a| a.manifest.sha256 == sha));
-        let flags = |manifest: Manifest| -> Result<LockedManifest> {
-            manifest.validate()?;
-            Ok(LockedManifest {
-                manifest,
-                frozen: live_row.as_ref().is_some_and(|a| a.frozen),
-                yanked: live_row.as_ref().is_some_and(|a| a.yanked),
-            })
-        };
-
-        if let Ok(manifest) = read_cached_manifest(&self.cache_root, sha) {
-            return flags(manifest);
-        }
-        if self.offline {
-            return Err(BougieError::Network {
-                operation: format!("installing the locked `{section_name}` artifact offline"),
-                detail: format!("manifest {sha} is not in the local index cache"),
-            }
-            .into());
-        }
-
-        let mut tried: Vec<String> = Vec::new();
-        let mut candidates: Vec<String> = Vec::new();
-        if let Some(row) = &live_row {
-            candidates.push(row.manifest.path.clone());
-        }
-        if let Some(path) = locked.manifest_path {
-            candidates.push(path.to_owned());
-        }
-        for path in &candidates {
-            match fetch_manifest(&self.client, &self.host, &self.cache_root, path, sha) {
-                Ok(manifest) => return flags(manifest),
-                Err(e) => tried.push(format!("{path}: {e}")),
-            }
-        }
-        if !locked.snapshot.is_empty() {
-            match fetch_snapshot_section(
-                &self.client,
-                &self.host,
-                locked.snapshot,
-                &self.target,
-                section_name,
-            ) {
-                Ok(section) => {
-                    if let Some(row) = section.artifacts.iter().find(|a| a.manifest.sha256 == sha) {
-                        match fetch_manifest(
-                            &self.client,
-                            &self.host,
-                            &self.cache_root,
-                            &row.manifest.path,
-                            sha,
-                        ) {
-                            Ok(manifest) => return flags(manifest),
-                            Err(e) => tried.push(format!("{}: {e}", row.manifest.path)),
-                        }
-                    } else {
-                        tried.push(format!(
-                            "snapshot {} does not list manifest {sha}",
-                            locked.snapshot
-                        ));
-                    }
-                }
-                Err(e) => tried.push(format!("snapshot {}: {e}", locked.snapshot)),
-            }
-        }
-        Err(BougieError::Resolution {
-            kind: "locked artifact".into(),
-            detail: format!(
-                "bougie.lock pins `{section_name}` manifest {sha} for {}, but the index at {} \
-                 no longer serves it ({}). Re-resolve with `bougie lock --with-platform`.",
-                self.target,
-                self.host,
-                if tried.is_empty() {
-                    "the live index does not list it and the lock records no path or snapshot"
-                        .to_owned()
-                } else {
-                    tried.join("; ")
-                }
-            ),
-        }
-        .into())
-    }
-}
-
-fn php_recipe(
-    manifest: &Manifest,
-    version: Version,
-    flavor: Flavor,
-    frozen_warning: bool,
-    yanked_warning: bool,
-    manifest_sha256: &str,
-) -> PhpRecipe {
-    PhpRecipe {
-        version,
-        flavor,
-        blob: BlobRef {
-            url: manifest.blob.url.clone(),
-            sha256: manifest.blob.sha256.clone(),
-            size: manifest.blob.size,
-            archive: ArchiveKind::TarZst,
-            // Interpreter tarballs wrap their contents in `install/`.
-            strip_prefix: "install".to_owned(),
-        },
-        frozen_warning,
-        yanked_warning,
-        manifest_sha256: Some(manifest_sha256.to_owned()),
-    }
-}
-
-fn ext_recipe(
-    manifest: &Manifest,
-    version: String,
-    php_minor: PartialVersion,
-    flavor: Flavor,
-    frozen_warning: bool,
-    yanked_warning: bool,
-    manifest_sha256: &str,
-) -> Result<ExtRecipe> {
-    let ext_ref = manifest.extension.as_ref().ok_or_else(|| {
-        eyre!(
-            "manifest for {} is missing the `extension` field — \
-                 publisher bug: an extension-kind manifest must declare its `.so` path",
-            manifest.tag
-        )
-    })?;
-
-    Ok(ExtRecipe {
-        name: manifest.name.clone(),
-        version,
-        php_minor,
-        flavor,
-        blob: BlobRef {
-            url: manifest.blob.url.clone(),
-            sha256: manifest.blob.sha256.clone(),
-            size: manifest.blob.size,
-            archive: ArchiveKind::TarZst,
-            // Per-extension tarballs ship `lib/extensions/<api>/<name>.so`
-            // at the top level — no wrapping directory to strip.
-            strip_prefix: String::new(),
-        },
-        artifact_rel: PathBuf::from(&ext_ref.path),
-        load: ext_ref.load,
-        closure: manifest.closure.iter().map(ClosureRef::from).collect(),
-        requires: manifest.requires.clone(),
-        // bougie-index extensions get their dep closure via
-        // install_closure_peers + RPATH; no PATH augmentation
-        // needed at run time.
-        needs_store_on_path: false,
-        frozen_warning,
-        yanked_warning,
-        manifest_sha256: Some(manifest_sha256.to_owned()),
-    })
 }
 
 /// Build the error for a host target the index doesn't serve.

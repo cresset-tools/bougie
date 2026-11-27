@@ -19,8 +19,7 @@ use bougie_cli::{
     ToolCommand,
 };
 #[cfg(unix)]
-use bougie_cli::{DbCommand, ProjectsCommand};
-use bougie_cli::{ServiceCommand, ServiceDaemonCommand};
+use bougie_cli::{DbCommand, ProjectsCommand, ServiceCommand, ServiceDaemonCommand};
 use eyre::Result;
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -28,10 +27,9 @@ use std::process::ExitCode;
 #[cfg(not(unix))]
 fn unsupported_on_windows(feature: &str) -> Result<ExitCode> {
     Err(eyre::eyre!(
-        "{feature} is not supported on Windows yet — see SERVICES.md.\n\
-         hint:    bougied runs on Windows but doesn't supervise services yet. The CLI\n\
-                  (php, composer, sync, run, ext, tool, server) and\n\
-                  `bougie service daemon status|stop|version` work."
+        "{feature} is not supported on Windows yet — see SERVICES.md / SERVER.md.\n\
+         hint:    bougie's daemon and server features require Unix domain sockets and POSIX\n\
+                  signals; the CLI subset (php, composer, sync, run, ext, cache, self) works."
     ))
 }
 
@@ -801,10 +799,6 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             commands::service::restart::run(format, names)
         }
         #[cfg(unix)]
-        Command::Service(ServiceCommand::Upgrade { name, to }) => {
-            commands::service::upgrade::run(format, &name, to.as_deref())
-        }
-        #[cfg(unix)]
         Command::Service(ServiceCommand::Status { name }) => {
             commands::service::status::run(format, name)
         }
@@ -818,21 +812,20 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             follow,
             lines,
         }) => commands::service::logs::run(format, name, follow, lines),
-        // `service daemon status|stop|version` work on Windows too: bougied
-        // runs there and answers the daemon-level methods.
+        #[cfg(unix)]
         Command::Service(ServiceCommand::Daemon(ServiceDaemonCommand::Status)) => {
             commands::service::daemon::status(format)
         }
+        #[cfg(unix)]
         Command::Service(ServiceCommand::Daemon(ServiceDaemonCommand::Stop)) => {
             commands::service::daemon::stop(format)
         }
+        #[cfg(unix)]
         Command::Service(ServiceCommand::Daemon(ServiceDaemonCommand::Version)) => {
             commands::service::daemon::version(format)
         }
         #[cfg(not(unix))]
-        Command::Service(_) => {
-            unsupported_on_windows("bougie service (except `service daemon status|stop|version`)")
-        }
+        Command::Service(_) => unsupported_on_windows("bougie service"),
         #[cfg(unix)]
         Command::Projects(ProjectsCommand::List { alloc }) => {
             commands::service::projects::run(format, alloc)

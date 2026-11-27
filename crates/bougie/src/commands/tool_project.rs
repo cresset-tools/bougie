@@ -114,7 +114,6 @@ fn detect_at(root: &Path) -> Option<ProjectContext> {
     Some(ProjectContext {
         php: ProjectPhp {
             resolved,
-            root: Some(root.to_path_buf()),
             constraint,
             constraint_raw,
             source,

@@ -85,9 +85,6 @@ pub struct PoolKey {
     pub project: PathBuf,
     pub version: String,
     pub flavor: String,
-    /// The interpreter directory, which names the build: a project synced
-    /// onto another build of the same version needs a fresh pool.
-    pub install: PathBuf,
     pub variant: String,
 }
 
@@ -103,12 +100,11 @@ pub struct PoolStatusRow {
 }
 
 impl PoolKey {
-    pub fn new(project: &Path, version: &str, flavor: &str, install: &Path, variant: &str) -> Self {
+    pub fn new(project: &Path, version: &str, flavor: &str, variant: &str) -> Self {
         Self {
             project: project.to_path_buf(),
             version: version.to_owned(),
             flavor: flavor.to_owned(),
-            install: install.to_path_buf(),
             variant: variant.to_owned(),
         }
     }
@@ -366,9 +362,7 @@ impl PoolManager {
                 project.display(),
             )
         })?;
-        let install =
-            bougie_fs::store::project_install_dir(&self.bougie_paths, project, &version, &flavor);
-        let key = PoolKey::new(project, &version, &flavor, &install, variant);
+        let key = PoolKey::new(project, &version, &flavor, variant);
 
         let cached = {
             let map = self.pools.lock().await;
@@ -562,7 +556,10 @@ impl PoolManager {
 
     async fn spawn(&self, key: PoolKey, host: &str) -> Result<Pool> {
         let project = &key.project;
-        let php_install = key.install.clone();
+        let php_install = self
+            .bougie_paths
+            .installs()
+            .join(format!("{}-{}", key.version, key.flavor));
 
         // A project pinned to a **system** (Homebrew/distro) PHP records
         // its interpreter in `resolved-php-path`; managed projects don't.
@@ -1007,26 +1004,8 @@ async fn forward_lines<R>(stream: R, prefix: String, tail: Option<OutputTail>)
 where
     R: tokio::io::AsyncRead + Unpin,
 {
-    // Bytes, not `Lines`: php-fpm's `catch_workers_output` cuts a
-    // worker's output into 1024-byte chunks regardless of UTF-8, so a
-    // multi-byte character straddling a cut yields an invalid line.
-    // `Lines::next_line` errors on that, which ended this loop for good
-    // and silently dropped everything php-fpm logged afterwards.
-    let mut reader = BufReader::new(stream);
-    let mut buf: Vec<u8> = Vec::new();
-    loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
-        }
-        if buf.last() == Some(&b'\n') {
-            buf.pop();
-            if buf.last() == Some(&b'\r') {
-                buf.pop();
-            }
-        }
-        let line = String::from_utf8_lossy(&buf);
+    let mut reader = BufReader::new(stream).lines();
+    while let Ok(Some(line)) = reader.next_line().await {
         if let Some(tail) = &tail {
             tail.push(&line);
         }
@@ -1101,20 +1080,8 @@ mod tests {
     #[test]
     fn pool_key_hashes_distinct_variants_separately() {
         let mut m: HashMap<PoolKey, u32> = HashMap::new();
-        let a = PoolKey::new(
-            Path::new("/p"),
-            "8.3.12",
-            "nts",
-            Path::new("/i/8.3.12-nts"),
-            "normal",
-        );
-        let b = PoolKey::new(
-            Path::new("/p"),
-            "8.3.12",
-            "nts",
-            Path::new("/i/8.3.12-nts"),
-            "xdebug",
-        );
+        let a = PoolKey::new(Path::new("/p"), "8.3.12", "nts", "normal");
+        let b = PoolKey::new(Path::new("/p"), "8.3.12", "nts", "xdebug");
         m.insert(a.clone(), 1);
         m.insert(b.clone(), 2);
         assert_eq!(m.get(&a), Some(&1));
@@ -1133,24 +1100,6 @@ mod tests {
             rendered,
             " — recent php-fpm output:\n  Fatal error:  Uncaught RuntimeException: preload boom in /p/preload.php:1"
         );
-    }
-
-    /// php-fpm's `catch_workers_output` cuts a worker's output into
-    /// 1024-byte chunks with no regard for UTF-8, so a multi-byte
-    /// character straddling a cut leaves a line that isn't valid UTF-8.
-    /// Forwarding has to survive it: a strict line decoder errors there
-    /// and every later line php-fpm writes is lost.
-    #[tokio::test]
-    async fn forward_lines_survives_a_line_cut_mid_character() {
-        let tail = OutputTail::default();
-        let input: &[u8] = b"before\nsaid into stdout: \"caf\xc3\nafter\n";
-        forward_lines(input, "[fpm:test]".to_owned(), Some(tail.clone())).await;
-        let rendered = tail.render();
-        assert!(
-            rendered.contains("\n  said into stdout: \"caf\u{fffd}"),
-            "{rendered}"
-        );
-        assert!(rendered.ends_with("\n  after"), "{rendered}");
     }
 
     #[test]
@@ -1177,13 +1126,7 @@ mod tests {
     fn test_pool(child: Child, socket: PathBuf) -> Pool {
         let pid = child.id().expect("child has a pid");
         Pool {
-            key: PoolKey::new(
-                Path::new("/p"),
-                "8.3.12",
-                "nts",
-                Path::new("/i/8.3.12-nts"),
-                "xdebug",
-            ),
+            key: PoolKey::new(Path::new("/p"), "8.3.12", "nts", "xdebug"),
             transport: Transport::UnixSocket(socket),
             php_version: "8.3.12-nts".to_owned(),
             started_at: Instant::now(),

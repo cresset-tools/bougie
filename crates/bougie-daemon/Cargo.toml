@@ -9,21 +9,14 @@ rust-version = "1.95"
 authors.workspace = true
 
 [dependencies]
-bougie-fs = { workspace = true }
-bougie-paths = { workspace = true }
-
-# Unix-only: everything the service supervisor needs. sandbox-run
-# `compile_error!`s off Linux/macOS; the rest (store fetch, provisioners,
-# bougie-server spawning, rustix flock/setsid/kill) is only reached from
-# `#[cfg(unix)]` modules. Windows builds the portable daemon core: IPC,
-# catalog, tenant ledger, credentials.
-[target.'cfg(unix)'.dependencies]
-bougie-backend = { workspace = true }
 bougie-config = { workspace = true }
 bougie-errors = { workspace = true }
 bougie-fetch = { workspace = true }
+bougie-fs = { workspace = true }
 bougie-index = { workspace = true }
+bougie-backend = { workspace = true }
 bougie-installer = { workspace = true }
+bougie-paths = { workspace = true }
 bougie-platform = { workspace = true }
 bougie-server = { workspace = true }
 sandbox-run = { workspace = true }
@@ -31,18 +24,12 @@ sandbox-run = { workspace = true }
 [dependencies.eyre]
 version = "0.6"
 
-# OS CSPRNG for the credential-derivation key (replaces reading
-# /dev/urandom, which doesn't exist on Windows). Same major as the copy
-# already in the lockfile (via tempfile).
-[dependencies.getrandom]
-version = "0.4"
-
-[target.'cfg(unix)'.dependencies.reqwest]
+[dependencies.reqwest]
 version = "0.13"
 default-features = false
 features = ["blocking", "rustls"]
 
-[target.'cfg(unix)'.dependencies.rustix]
+[dependencies.rustix]
 version = "1.0"
 default-features = false
 features = ["std", "fs", "process"]
@@ -58,7 +45,7 @@ features = ["preserve_order"]
 [dependencies.sha2]
 version = "0.11"
 
-[dev-dependencies.tempfile]
+[dependencies.tempfile]
 version = "3.10"
 
 [dependencies.tokio]
@@ -69,7 +56,7 @@ features = [
     "macros", "time", "sync", "io-util",
 ]
 
-[target.'cfg(unix)'.dependencies.toml_edit]
+[dependencies.toml_edit]
 version = "0.25"
 features = ["serde"]
 

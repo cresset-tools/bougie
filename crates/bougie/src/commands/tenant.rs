@@ -174,7 +174,7 @@ fn write_tenant_cache(paths: &Paths, canonical: &Path, tenant: &str) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = bougie_fs::atomic::write(&path, format!("{tenant}\n"));
+    let _ = std::fs::write(path, format!("{tenant}\n"));
 }
 
 /// On platforms with no daemon (the standalone Windows server) there are
