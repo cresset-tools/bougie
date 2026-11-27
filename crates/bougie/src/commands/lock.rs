@@ -20,7 +20,6 @@ use std::process::ExitCode;
 use bougie_cli::OutputFormat;
 use bougie_composer::lockfile::{self, Lock};
 use bougie_composer_resolver::metadata::Repo;
-use bougie_composer_resolver::update::split_stability_flag;
 use bougie_composer_resolver::verify::is_platform;
 use bougie_composer_resolver::{
     DryRunOptions, PartialUpdate, PlatformIgnore, ResolutionStrategy, dry_run_update_partial,
@@ -298,11 +297,8 @@ pub fn run(
 /// Root requires (`require` + `require-dev`) that must be re-resolved:
 /// those the lock does not satisfy, or whose constraint no longer matches
 /// the locked version. Platform packages (php, ext-*, …) are skipped — they
-/// aren't lock packages. A trailing stability flag (`^3@dev`) is dropped
-/// before matching: it only widens which stabilities may be picked, so
-/// the locked version still satisfies the rest of the constraint. A
-/// constraint that fails to parse is treated as changed so the resolver
-/// surfaces the error.
+/// aren't lock packages. A constraint that fails to parse is treated as
+/// changed so the resolver surfaces the error.
 ///
 /// A require is also satisfied by a locked package that `replace`s or
 /// `provide`s it with a compatible constraint: the resolver picks the
@@ -343,7 +339,6 @@ fn changed_requires(composer_json: &serde_json::Value, lock: &Lock) -> Vec<Strin
             let Some(constraint) = constraint.as_str() else {
                 continue;
             };
-            let (constraint, _) = split_stability_flag(constraint);
             let Ok(wanted) = Constraint::parse(constraint) else {
                 changed.push(name.clone());
                 continue;
@@ -513,28 +508,6 @@ mod tests {
             "acme/iface": "^1.0",
         }});
         assert!(changed_requires(&composer_json, &lock).is_empty());
-    }
-
-    #[test]
-    fn stability_flag_does_not_mark_a_require_changed() {
-        // The Mage-OS 4.2 starter requires pdepend and phpmd at
-        // `^3@dev`. Both were listed under "re-resolving:" on every
-        // `bougie lock` after composer.json changed, because the flag
-        // made the constraint fail to parse.
-        let lock = lock_of(json!([
-            {"name": "pdepend/pdepend", "version": "3.1.0",
-             "version_normalized": "3.1.0.0"},
-            {"name": "phpmd/phpmd", "version": "3.0.0",
-             "version_normalized": "3.0.0.0"},
-        ]));
-        let composer_json = json!({"require-dev": {
-            "pdepend/pdepend": "^3@dev",
-            "phpmd/phpmd": "^3 @dev",
-        }});
-        assert!(changed_requires(&composer_json, &lock).is_empty());
-
-        let moved = json!({"require-dev": {"pdepend/pdepend": "^4@dev"}});
-        assert_eq!(changed_requires(&moved, &lock), vec!["pdepend/pdepend"]);
     }
 
     #[test]

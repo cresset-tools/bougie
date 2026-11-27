@@ -27,6 +27,8 @@ use bougie_daemon::daemon::{credentials, store_layout};
 use bougie_paths::Paths;
 use eyre::{Result, WrapErr, eyre};
 use std::ffi::OsString;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -342,17 +344,19 @@ fn write_client_cnf(paths: &Paths, tenant: &str, socket: &Path, password: &str) 
     std::fs::create_dir_all(&dir).wrap_err_with(|| format!("creating {}", dir.display()))?;
     let path = dir.join(format!("{tenant}.cnf"));
     let content = client_cnf_content(socket, tenant, password);
-    // Replaced atomically: concurrent invocations for one tenant share
-    // this path, and truncating it in place let one invocation empty the
-    // file while another's client was reading it. A client that reads an
-    // empty option file has no `socket=` and falls back to its built-in
-    // `/tmp/mysql.sock` (ERROR 2002). Exact 0600 also tightens a looser
-    // file left by an older bougie.
-    let opts = bougie_fs::atomic::Options {
-        mode: bougie_fs::atomic::Mode::Exact(0o600),
-        sync: false,
-    };
-    bougie_fs::atomic::write_with(&path, content, opts)?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&path)
+        .wrap_err_with(|| format!("creating {}", path.display()))?;
+    f.write_all(content.as_bytes())
+        .wrap_err_with(|| format!("writing {}", path.display()))?;
+    // `mode(0o600)` only applies at creation; re-assert on refresh in
+    // case an older file was created looser.
+    let perms = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(&path, perms).wrap_err_with(|| format!("chmod {}", path.display()))?;
     Ok(path)
 }
 
@@ -506,47 +510,6 @@ mod tests {
                 .unwrap()
                 .contains("password=pw2")
         );
-    }
-
-    /// Concurrent `exec` invocations for one tenant rewrite the same
-    /// file while their clients read it. A reader must always see a
-    /// complete file — an empty one drops `socket=` and the client
-    /// falls back to `/tmp/mysql.sock`.
-    #[test]
-    fn client_cnf_refresh_never_exposes_partial_file() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let td = TempDir::new().unwrap();
-        let paths = Paths::new(td.path().into(), td.path().join("cache"));
-        let sock = Path::new("/run/mariadb.sock");
-        let path = write_client_cnf(&paths, "acme", sock, "pw").unwrap();
-        let expected = std::fs::read_to_string(&path).unwrap();
-
-        let stop = AtomicBool::new(false);
-        let bad = std::thread::scope(|s| {
-            for _ in 0..4 {
-                s.spawn(|| {
-                    while !stop.load(Ordering::Relaxed) {
-                        write_client_cnf(&paths, "acme", sock, "pw").unwrap();
-                    }
-                });
-            }
-            // Record rather than assert here: a panic before `stop` is
-            // set would leave the scope joining writers that never end.
-            let bad = (0..20_000)
-                .map(|_| std::fs::read_to_string(&path).unwrap())
-                .find(|got| *got != expected);
-            stop.store(true, Ordering::Relaxed);
-            bad
-        });
-        assert_eq!(bad, None, "reader saw a partial option file");
-
-        // No temp files left behind.
-        let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .filter(|n| n != "acme.cnf")
-            .collect();
-        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
     // ---------- redis ----------

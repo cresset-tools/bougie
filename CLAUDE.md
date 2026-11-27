@@ -2,9 +2,7 @@
 
 A "uv for PHP": Composer-compatible package manager + PHP toolchain manager
 + dev server, written in Rust. Cross-platform (Linux / macOS / Windows).
-Service supervision (bougied's supervisor + babysit + sandbox-run) is
-Unix-only. bougied itself runs on Windows over a named pipe but answers
-only the daemon-level methods (`service daemon status|stop|version`), and
+The `services` daemon stack (bougied + babysit + sandbox-run) is Unix-only;
 `bougie server` runs on Windows via `php-cgi.exe`.
 
 Repo: `cresset-tools/bougie`. Spec sibling: `cresset-tools/php-build-standalone`
@@ -102,14 +100,7 @@ engine come from the composer-client workspace (crates.io:
 **Server / services:**
 - `bougie-daemon` — `bougied` process supervisor: service lifecycle,
   health probes, restarts, provisioning (mariadb, redis, opensearch,
-  rabbitmq, mailpit, mkcert, bougie-server). The IPC wire types,
-  catalog, tenant ledger and credentials build everywhere; the runtime
-  and supervisor modules (`supervisor`, `cgroup`, `sandbox`, `health`,
-  `provisioners`, `migrate`, `store_fetch`, `ipc::service`) are
-  `cfg(unix)`. On Windows `daemon/windows.rs` runs a named-pipe listener
-  instead (`\\.\pipe\bougied-<hash of state dir>`, singleton lock on
-  `bougied.lock`), started as `bougie __bougied` since Windows has no argv[0]
-  override.
+  rabbitmq, mailpit, mkcert, bougie-server).
 - `bougie-babysit` — Per-service babysitter shim spawned by bougied;
   owns the process group, proxies signals, reports exit via socketpair.
 - `bougie-server` — Embedded HTTP/FastCGI dev server.
@@ -148,14 +139,7 @@ Top-level subcommands (from `bougie-cli`):
   changed. Never bumps versions, never installs (use `bougie composer
   update` to pull newer). Content-hash match → offline no-op.
   `--with-platform` also writes the toolchain lock `bougie.lock` (PHP,
-  extensions, services; per-target digests and manifest paths) and prints
-  what moved. Locked installs fetch the recorded manifest by path and
-  digest, never re-resolve the tag, so a republished tag cannot break them. Each
-  build installs to its own `installs/<version>-<flavor>-<sha8>/` (blob
-  sha256 prefix); `vendor/bougie/state/resolved-install` names the one a
-  project runs, so projects locked to different builds of one version
-  coexist. Unlocked installs reuse any installed build of the version,
-  including an old-layout `installs/<version>-<flavor>/`. Re-locking
+  extensions, services; per-target digests) and prints what moved. Re-locking
   keeps each pin that still satisfies its constraint (uv semantics);
   `--upgrade`/`-U` re-resolves all of them, `--upgrade-package`/`-P NAME`
   (`php`, an extension, a service) just one. When no pin moved, other targets'
@@ -298,18 +282,15 @@ Global flags: `--quiet`, `--verbose`, `--format {text,json-v1}`.
 - **Tests:** `cargo t` (alias for `cargo test --features test-fixtures`).
   The `test-fixtures` feature gates a `fake-redis` test bin; keeping it
   non-default avoids shipping test infra in installs.
-- **Windows tests:** only `-p bougie --lib --test windows_smoke` plus
-  `-p bougie-daemon --lib`. Most integration tests are Unix-only.
+- **Windows tests:** only `-p bougie --lib --test windows_smoke`. Most
+  integration tests are Unix-only.
 - **Lints:** `unsafe_code = "deny"`, `missing_debug_implementations = "warn"`,
   `clippy::pedantic = "warn"` with opt-outs `module_name_repetitions`,
   `must_use_candidate`, `missing_errors_doc`.
-- **Unsafe policy:** two allowlisted `#[allow(unsafe_code)]` sites:
+- **Unsafe policy:** one allowlisted `#[allow(unsafe_code)]` site in
   `bougie-daemon/src/daemon/supervisor.rs` (pre_exec setup: `libc_dup2`
-  for socket fd 3 + `sandbox_run::apply_sandbox`), and
-  `bougie-platform/src/process.rs` (Windows-only `SetHandleInformation` so
-  detached children such as bougied don't inherit the CLI's stdio; std's
-  `inherit_handles` is still unstable). Adding any new allowlist requires
-  explicit review.
+  for socket fd 3 + `sandbox_run::apply_sandbox`). Adding any new
+  allowlist requires explicit review.
 - **Release profile:** `codegen-units = 1`, `lto = "fat"`,
   `panic = "abort"`, `strip = "symbols"`.
 - **`profiling` profile:** inherits `release` with line tables, no strip.

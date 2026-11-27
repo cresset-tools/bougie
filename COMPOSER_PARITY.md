@@ -190,8 +190,8 @@ Each of the 15 fixture suites works as follows:
 | `type: "composer"` (Satis, Artifactory, Private Packagist) | `S` | Layer 2 + Layer 4: custom repo URL, assert metadata fetched | |
 | Packagist v2 protocol (`/p2/<name>.json`) | `S` | Layer 2: wiremock serves v2 responses | |
 | Packagist v1 protocol (`provider-includes` + per-package) | `S` | Layer 2: v1 fallback tests | |
-| `type: "vcs"` (git, GitHub, GitLab, Bitbucket) | `S` | Unit test: a `file://` git repo resolves from its tags, and `bougie add` finds its versions | Read from a git clone (aliases `git`, `github`, `gitlab`, `bitbucket`); no GitHub/GitLab API drivers |
-| `type: "path"` (local directory) | `S` | Unit test: path packages seeded from disk, and `bougie add` finds their versions | |
+| `type: "vcs"` (git, GitHub, GitLab, Bitbucket) | `N` | Error with message | Phase D |
+| `type: "path"` (local directory) | `N` | Error with message | Phase D |
 | `type: "package"` (inline definition) | `N` | Error with message | |
 | `type: "artifact"` (directory of zips) | `N` | Error with message | |
 | Repository priority (first match wins) | `S` | Layer 2: test with overlapping repos | Composer uses first-listed repo for a given package |
@@ -215,7 +215,7 @@ Each of the 15 fixture suites works as follows:
 | `config.cache-dir` | `–` | bougie uses its own cache layout | |
 | `config.data-dir` | `–` | bougie uses its own data layout | |
 | `config.secure-http` | `N` | Not enforced | |
-| `config.github-protocols` | `N` | Not yet implemented; vcs repos clone the `url` as given | Phase D |
+| `config.github-protocols` | `N` | Not relevant without VCS repos | Phase D |
 | `config.github-domains` / `config.gitlab-domains` | `N` | Not yet implemented | |
 | `config.use-parent-dir` | `–` | bougie does not walk up to find `composer.json` | Deliberate difference |
 | `config.allow-plugins` | `–` | bougie never runs plugins | |
