@@ -100,7 +100,10 @@ engine come from the composer-client workspace (crates.io:
 **Server / services:**
 - `bougie-daemon` — `bougied` process supervisor: service lifecycle,
   health probes, restarts, provisioning (mariadb, redis, opensearch,
-  rabbitmq, mailpit, mkcert, bougie-server).
+  rabbitmq, mailpit, mkcert, bougie-server). The IPC wire types,
+  catalog, tenant ledger and credentials build everywhere; the runtime
+  and supervisor modules (`supervisor`, `cgroup`, `sandbox`, `health`,
+  `provisioners`, `store_fetch`, `ipc::service`) are `cfg(unix)`.
 - `bougie-babysit` — Per-service babysitter shim spawned by bougied;
   owns the process group, proxies signals, reports exit via socketpair.
 - `bougie-server` — Embedded HTTP/FastCGI dev server.
@@ -282,8 +285,8 @@ Global flags: `--quiet`, `--verbose`, `--format {text,json-v1}`.
 - **Tests:** `cargo t` (alias for `cargo test --features test-fixtures`).
   The `test-fixtures` feature gates a `fake-redis` test bin; keeping it
   non-default avoids shipping test infra in installs.
-- **Windows tests:** only `-p bougie --lib --test windows_smoke`. Most
-  integration tests are Unix-only.
+- **Windows tests:** only `-p bougie --lib --test windows_smoke` plus
+  `-p bougie-daemon --lib`. Most integration tests are Unix-only.
 - **Lints:** `unsafe_code = "deny"`, `missing_debug_implementations = "warn"`,
   `clippy::pedantic = "warn"` with opt-outs `module_name_repetitions`,
   `must_use_candidate`, `missing_errors_doc`.

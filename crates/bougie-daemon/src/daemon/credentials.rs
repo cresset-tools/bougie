@@ -18,7 +18,8 @@
 use bougie_paths::Paths;
 use eyre::{Result, WrapErr};
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
+use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -43,9 +44,8 @@ fn machine_secret(paths: &Paths) -> Result<Vec<u8>> {
     std::fs::create_dir_all(&state).wrap_err_with(|| format!("creating {}", state.display()))?;
 
     let mut key = [0u8; KEY_LEN];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut key))
-        .wrap_err("reading /dev/urandom for the credential key")?;
+    getrandom::fill(&mut key)
+        .map_err(|e| eyre::eyre!("reading the OS random source for the credential key: {e}"))?;
 
     // Create-if-absent that only ever publishes a *complete* key: write
     // and fsync a private temp file, then hard-link it to the real name.
@@ -75,12 +75,13 @@ fn write_tmp_key(state: &Path, key: &[u8]) -> Result<std::path::PathBuf> {
     loop {
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = state.join(format!(".{KEY_FILE}.{}.{seq}.tmp", std::process::id()));
-        let mut f = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-        {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        // On Windows the state dir sits in the user's profile, whose
+        // default ACL already keeps other users out.
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut f = match opts.open(&tmp) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e).wrap_err_with(|| format!("creating {}", tmp.display())),
@@ -209,6 +210,7 @@ mod tests {
         assert_ne!(m1, r1, "different services → different passwords");
     }
 
+    #[cfg(unix)]
     #[test]
     fn key_file_is_private() {
         use std::os::unix::fs::PermissionsExt;

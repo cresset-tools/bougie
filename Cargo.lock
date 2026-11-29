@@ -540,6 +540,7 @@ dependencies = [
  "bougie-platform",
  "bougie-server",
  "eyre",
+ "getrandom 0.4.3",
  "reqwest",
  "rustix",
  "sandbox-run",
