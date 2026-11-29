@@ -14,5 +14,12 @@ bougie-errors = { workspace = true }
 [dependencies.eyre]
 version = "0.6"
 
+# `process::stop_stdio_inheritance`: clear the inherit flag on our std
+# handles before spawning a detached child. Same major as the copy
+# already in the lockfile.
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = ["Win32_Foundation"]
+
 [lints]
 workspace = true

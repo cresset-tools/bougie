@@ -10,6 +10,21 @@
 //! (the shim role wired in `src/shim.rs`). Auto-spawn is silent on the
 //! happy path; the CLI emits a single "(starting bougied …)" line on
 //! stderr so users understand the pause.
+//!
+//! On Windows the daemon listens on a named pipe
+//! (`Paths::bougied_pipe_name`) and the client opens it as a plain file:
+//! a byte-mode pipe reads and writes like any other handle, which keeps
+//! this client synchronous on both platforms. Three things differ:
+//!
+//! - Opening fails with `ERROR_PIPE_BUSY` while every pipe instance is
+//!   taken (the daemon creates the next one right after accepting), so
+//!   [`transport::connect`] retries busy for a short while. "Busy" means
+//!   the daemon is up; only "not found" means it isn't.
+//! - A pipe handle has no read/write timeouts, so the few calls that
+//!   must not hang on a wedged daemon run through [`bounded`], which
+//!   gives up after the deadline.
+//! - There is no argv[0] override, so the daemon is started as
+//!   `bougie __bougied` (see `shim::BOUGIED_ARG`).
 
 use bougie_paths::Paths;
 use eyre::{Result, WrapErr, eyre};
@@ -17,11 +32,157 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
-use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+use transport::Stream;
+
+/// Platform transport to bougied: a Unix domain socket, or a named
+/// pipe opened as a file on Windows. Both modules expose the same
+/// functions.
+#[cfg(unix)]
+mod transport {
+    use bougie_paths::Paths;
+    use std::io;
+    use std::time::Duration;
+
+    pub(super) type Stream = std::os::unix::net::UnixStream;
+
+    /// Where bougied listens, for messages and `service daemon status`.
+    pub(super) fn endpoint(paths: &Paths) -> String {
+        paths.bougied_sock().display().to_string()
+    }
+
+    /// One connection attempt.
+    pub(super) fn connect(paths: &Paths) -> io::Result<Stream> {
+        Stream::connect(paths.bougied_sock())
+    }
+
+    /// Is a daemon listening? The socket file exists.
+    pub(super) fn daemon_present(paths: &Paths) -> bool {
+        paths.bougied_sock().exists()
+    }
+
+    /// Has the daemon gone away? Nothing accepts on the socket any more.
+    pub(super) fn daemon_gone(paths: &Paths) -> bool {
+        Stream::connect(paths.bougied_sock()).is_err()
+    }
+
+    /// Read/write timeouts for a probe connection.
+    pub(super) fn set_timeouts(stream: &Stream, d: Duration) -> io::Result<()> {
+        stream.set_read_timeout(Some(d))?;
+        stream.set_write_timeout(Some(d))
+    }
+}
+
+#[cfg(windows)]
+mod transport {
+    use bougie_paths::Paths;
+    use std::io;
+    use std::time::{Duration, Instant};
+
+    pub(super) type Stream = std::fs::File;
+
+    /// `ERROR_PIPE_BUSY`: the pipe exists but every instance is taken.
+    const ERROR_PIPE_BUSY: i32 = 231;
+
+    /// How long to keep retrying a busy pipe. The daemon creates the next
+    /// instance right after accepting, so busy clears within
+    /// milliseconds unless it's wedged.
+    const BUSY_RETRY_FOR: Duration = Duration::from_secs(2);
+
+    fn is_busy(e: &io::Error) -> bool {
+        e.raw_os_error() == Some(ERROR_PIPE_BUSY)
+    }
+
+    fn open(paths: &Paths) -> io::Result<Stream> {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(paths.bougied_pipe_name())
+    }
+
+    /// Where bougied listens, for messages and `service daemon status`.
+    pub(super) fn endpoint(paths: &Paths) -> String {
+        paths.bougied_pipe_name()
+    }
+
+    /// Open the daemon's pipe, retrying while it's busy. "Not found"
+    /// (no daemon) comes back as `ErrorKind::NotFound`, like a missing
+    /// socket file on Unix, so callers treat both the same way.
+    pub(super) fn connect(paths: &Paths) -> io::Result<Stream> {
+        let deadline = Instant::now() + BUSY_RETRY_FOR;
+        loop {
+            match open(paths) {
+                Err(e) if is_busy(&e) && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// Is a daemon listening? There is no file to look at, so this opens
+    /// the pipe: busy counts as present, only "not found" as absent. The
+    /// daemon sees the probe as a connection that closes without a
+    /// request.
+    pub(super) fn daemon_present(paths: &Paths) -> bool {
+        match open(paths) {
+            Ok(_) => true,
+            Err(e) => is_busy(&e),
+        }
+    }
+
+    /// Has the daemon gone away? Only "not found" counts: a busy or
+    /// otherwise failing pipe still has a listener, and treating it as
+    /// gone would respawn on top of it.
+    pub(super) fn daemon_gone(paths: &Paths) -> bool {
+        matches!(open(paths), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    }
+
+    /// A pipe handle has no read/write timeouts; [`super::bounded`]
+    /// covers them instead.
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "same signature as the Unix version"
+    )]
+    pub(super) fn set_timeouts(_stream: &Stream, _d: Duration) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Run `f`, giving up after `limit`. Unix probe connections already
+/// carry socket timeouts, so there this just calls `f`. On Windows a
+/// pipe handle can block forever on a wedged daemon, so `f` runs on a
+/// helper thread and the caller stops waiting at the deadline (the
+/// thread stays blocked; the CLI exits soon after anyway).
+#[cfg(unix)]
+fn bounded<T>(_limit: Duration, f: impl FnOnce() -> Option<T>) -> Option<T> {
+    f()
+}
+
+#[cfg(windows)]
+fn bounded<T: Send + 'static>(
+    limit: Duration,
+    f: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(limit).ok().flatten()
+}
+
+/// Whether a bougied is listening right now. Never spawns one.
+pub fn daemon_present(paths: &Paths) -> bool {
+    transport::daemon_present(paths)
+}
+
+/// Where bougied listens: the socket path on Unix, the pipe name on
+/// Windows.
+pub fn endpoint(paths: &Paths) -> String {
+    transport::endpoint(paths)
+}
 
 /// How long to wait for `bougied` to bind its socket after we spawn it.
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -117,8 +278,7 @@ fn daemon_error(e: ErrorBody) -> eyre::Report {
 /// connections.
 pub fn call<R: DeserializeOwned>(paths: &Paths, method: &str, args: Value) -> Result<R> {
     ensure_compatible_daemon(paths, method)?;
-    let sock = paths.bougied_sock();
-    let stream = connect_with_autospawn(&sock)?;
+    let stream = connect_with_autospawn(paths)?;
     let request = serde_json::json!({"v": 2, "method": method, "args": args});
     issue(stream, &request)
 }
@@ -130,29 +290,33 @@ pub fn call<R: DeserializeOwned>(paths: &Paths, method: &str, args: Value) -> Re
 /// frame or closes the connection. Auto-spawns the daemon.
 pub fn call_streaming(paths: &Paths, method: &str, args: Value) -> Result<()> {
     ensure_compatible_daemon(paths, method)?;
-    let sock = paths.bougied_sock();
-    let stream = connect_with_autospawn(&sock)?;
+    let stream = connect_with_autospawn(paths)?;
     let request = serde_json::json!({"v": 2, "method": method, "args": args});
     issue_streaming(stream, &request)
 }
+
+/// How long the non-spawning [`try_call`] may take end to end.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// Non-spawning variant of [`call`] for read-only observers (`bougie
 /// diagnose`): connect only if the daemon is already up — never
 /// auto-spawn, and never run the version handshake (it can shut a
 /// mismatched daemon down, and a diagnostic tool must not mutate the
 /// system it is reporting on). `None` when the socket is absent, not
-/// accepting, or the round-trip fails; short socket timeouts keep a
-/// wedged daemon from hanging the caller.
-pub fn try_call<R: DeserializeOwned>(paths: &Paths, method: &str, args: Value) -> Option<R> {
-    let stream = UnixStream::connect(paths.bougied_sock()).ok()?;
-    stream
-        .set_read_timeout(Some(Duration::from_millis(1500)))
-        .ok()?;
-    stream
-        .set_write_timeout(Some(Duration::from_millis(1500)))
-        .ok()?;
+/// accepting, or the round-trip fails; short timeouts keep a wedged
+/// daemon from hanging the caller.
+pub fn try_call<R: DeserializeOwned + Send + 'static>(
+    paths: &Paths,
+    method: &str,
+    args: Value,
+) -> Option<R> {
+    let paths = paths.clone();
     let request = serde_json::json!({"v": 1, "method": method, "args": args});
-    issue(stream, &request).ok()
+    bounded(PROBE_TIMEOUT, move || {
+        let stream = transport::connect(&paths).ok()?;
+        transport::set_timeouts(&stream, PROBE_TIMEOUT).ok()?;
+        issue(stream, &request).ok()
+    })
 }
 
 /// Retries on a refusing socket before concluding the daemon is dead.
@@ -160,38 +324,44 @@ pub fn try_call<R: DeserializeOwned>(paths: &Paths, method: &str, args: Value) -
 /// mid-restart (bound but not yet `accept()`ing), also returns
 /// `ConnectionRefused` — retrying avoids unlinking its socket and
 /// spawning a duplicate.
+#[cfg(unix)]
 const REFUSED_RETRIES: u32 = 5;
 
-fn connect_with_autospawn(sock: &Path) -> Result<UnixStream> {
-    match UnixStream::connect(sock) {
+fn connect_with_autospawn(paths: &Paths) -> Result<Stream> {
+    let endpoint = transport::endpoint(paths);
+    match transport::connect(paths) {
         Ok(s) => Ok(s),
+        // A refusing socket is Unix-only: a named pipe either exists
+        // (connected, or busy, which `transport::connect` retries) or is
+        // not found.
+        #[cfg(unix)]
         Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
             // Don't immediately treat a refusing socket as stale — a
             // live-but-busy daemon refuses transiently. Retry a few
             // times before unlinking and respawning.
             for _ in 0..REFUSED_RETRIES {
                 std::thread::sleep(SPAWN_POLL);
-                if let Ok(s) = UnixStream::connect(sock) {
+                if let Ok(s) = transport::connect(paths) {
                     return Ok(s);
                 }
             }
             // Still refusing after retries → stale socket from a daemon
             // that exited abnormally without auto-cleaning. Remove it
             // before respawn.
-            let _ = std::fs::remove_file(sock);
+            let _ = std::fs::remove_file(paths.bougied_sock());
             spawn_daemon()?;
-            wait_for_socket(sock, SPAWN_TIMEOUT)?;
-            UnixStream::connect(sock)
-                .wrap_err_with(|| format!("connecting to bougied at {}", sock.display()))
+            wait_for_daemon(paths, SPAWN_TIMEOUT)?;
+            transport::connect(paths)
+                .wrap_err_with(|| format!("connecting to bougied at {endpoint}"))
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            // No socket file at all → the daemon isn't running. Spawn it.
+            // No socket file / pipe at all → the daemon isn't running.
             spawn_daemon()?;
-            wait_for_socket(sock, SPAWN_TIMEOUT)?;
-            UnixStream::connect(sock)
-                .wrap_err_with(|| format!("connecting to bougied at {}", sock.display()))
+            wait_for_daemon(paths, SPAWN_TIMEOUT)?;
+            transport::connect(paths)
+                .wrap_err_with(|| format!("connecting to bougied at {endpoint}"))
         }
-        Err(e) => Err(eyre!("connecting to bougied at {}: {e}", sock.display())),
+        Err(e) => Err(eyre!("connecting to bougied at {endpoint}: {e}")),
     }
 }
 
@@ -212,23 +382,22 @@ fn ensure_compatible_daemon(paths: &Paths, caller_method: &str) -> Result<()> {
     if VERSION_CHECKED.get().is_some() {
         return Ok(());
     }
-    let sock = paths.bougied_sock();
-    if !sock.exists() {
+    if !transport::daemon_present(paths) {
         // No daemon. The autospawn path will start one at our
         // current version — by definition compatible.
         VERSION_CHECKED.set(()).ok();
         return Ok(());
     }
     let want = cli_version();
-    match probe_daemon_version(&sock) {
+    match probe_daemon_version(paths) {
         Some(daemon_ver) if daemon_ver == want => {
             VERSION_CHECKED.set(()).ok();
             Ok(())
         }
         Some(daemon_ver) => {
             eprintln!("(restarting bougied: running v{daemon_ver}, cli v{want})");
-            send_shutdown(&sock).wrap_err("asking bougied to shut down for version upgrade")?;
-            wait_for_socket_gone(&sock, SHUTDOWN_TIMEOUT)?;
+            send_shutdown(paths).wrap_err("asking bougied to shut down for version upgrade")?;
+            wait_for_daemon_gone(paths, SHUTDOWN_TIMEOUT)?;
             VERSION_CHECKED.set(()).ok();
             Ok(())
         }
@@ -245,52 +414,51 @@ fn ensure_compatible_daemon(paths: &Paths, caller_method: &str) -> Result<()> {
 /// Returns `None` if the daemon can't be reached or doesn't reply
 /// with a parseable terminal frame — the caller treats that as
 /// "skip the check, let autospawn retry."
-fn probe_daemon_version(sock: &Path) -> Option<String> {
-    let stream = UnixStream::connect(sock).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(2)))
-        .ok()?;
-    // Deliberately v1: this probe must be understood by an *older*,
-    // v1-only daemon so the version handshake can detect the mismatch and
-    // restart it. A v2 daemon accepts v1 too (see `ipc::parse_request`).
-    let req = serde_json::json!({"v": 1, "method": "daemon.version"});
-    let payload = serde_json::to_vec(&req).ok()?;
-    {
-        let mut w = &stream;
-        w.write_all(&payload).ok()?;
-        w.write_all(b"\n").ok()?;
-        w.flush().ok()?;
-    }
-    let mut reader = BufReader::new(&stream);
-    let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
-    let frame: ResponseFrame = serde_json::from_str(line.trim()).ok()?;
-    match frame {
-        ResponseFrame::Result {
-            ok: true,
-            result: Some(v),
-            ..
-        } => v
-            .get("version")
-            .and_then(|x| x.as_str())
-            .map(std::string::ToString::to_string),
-        _ => None,
-    }
+fn probe_daemon_version(paths: &Paths) -> Option<String> {
+    const LIMIT: Duration = Duration::from_secs(2);
+    let paths = paths.clone();
+    bounded(LIMIT, move || {
+        let stream = transport::connect(&paths).ok()?;
+        transport::set_timeouts(&stream, LIMIT).ok()?;
+        // Deliberately v1: this probe must be understood by an *older*,
+        // v1-only daemon so the version handshake can detect the mismatch
+        // and restart it. A v2 daemon accepts v1 too (see
+        // `ipc::parse_request`).
+        let req = serde_json::json!({"v": 1, "method": "daemon.version"});
+        let payload = serde_json::to_vec(&req).ok()?;
+        {
+            let mut w = &stream;
+            w.write_all(&payload).ok()?;
+            w.write_all(b"\n").ok()?;
+            w.flush().ok()?;
+        }
+        let mut reader = BufReader::new(&stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        let frame: ResponseFrame = serde_json::from_str(line.trim()).ok()?;
+        match frame {
+            ResponseFrame::Result {
+                ok: true,
+                result: Some(v),
+                ..
+            } => v
+                .get("version")
+                .and_then(|x| x.as_str())
+                .map(std::string::ToString::to_string),
+            _ => None,
+        }
+    })
 }
 
 /// Send `daemon.shutdown` and best-effort read the reply. The
 /// daemon may close the socket before flushing its terminal frame
 /// on its way out — we don't surface that as an error.
-fn send_shutdown(sock: &Path) -> Result<()> {
-    let stream = UnixStream::connect(sock)
-        .wrap_err_with(|| format!("connecting to bougied at {} for shutdown", sock.display()))?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .wrap_err("set_read_timeout on shutdown stream")?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(5)))
-        .wrap_err("set_write_timeout on shutdown stream")?;
+fn send_shutdown(paths: &Paths) -> Result<()> {
+    const LIMIT: Duration = Duration::from_secs(5);
+    let endpoint = transport::endpoint(paths);
+    let stream = transport::connect(paths)
+        .wrap_err_with(|| format!("connecting to bougied at {endpoint} for shutdown"))?;
+    transport::set_timeouts(&stream, LIMIT).wrap_err("setting timeouts on shutdown stream")?;
     // v1 for the same cross-version reason as the version probe: we may be
     // shutting down an older, v1-only daemon during an upgrade.
     let req = serde_json::json!({"v": 1, "method": "daemon.shutdown"});
@@ -301,9 +469,13 @@ fn send_shutdown(sock: &Path) -> Result<()> {
         w.write_all(b"\n").wrap_err("writing shutdown terminator")?;
         w.flush().wrap_err("flushing shutdown request")?;
     }
-    let mut reader = BufReader::new(&stream);
-    let mut line = String::new();
-    let _ = reader.read_line(&mut line);
+    // Best-effort, and bounded: the reply doesn't matter, and on
+    // Windows the read has no socket timeout of its own.
+    bounded(LIMIT, move || {
+        let mut reader = BufReader::new(&stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()
+    });
     Ok(())
 }
 
@@ -315,52 +487,70 @@ fn send_shutdown(sock: &Path) -> Result<()> {
 /// this so it only returns once bougied is genuinely gone, not merely
 /// signalled. Bounded by [`SHUTDOWN_TIMEOUT`].
 pub fn wait_for_shutdown(paths: &Paths) -> Result<()> {
-    wait_for_socket_gone(&paths.bougied_sock(), SHUTDOWN_TIMEOUT)
+    wait_for_daemon_gone(paths, SHUTDOWN_TIMEOUT)
 }
 
-/// Block until the daemon's socket stops accepting connections.
-/// We poll because the daemon's drop path (which `unlink`s the
-/// file) races with our shutdown reply.
-fn wait_for_socket_gone(sock: &Path, timeout: Duration) -> Result<()> {
+/// Block until the daemon stops accepting connections. We poll
+/// because the daemon's exit (which unlinks the socket, or closes the
+/// pipe) races with our shutdown reply.
+fn wait_for_daemon_gone(paths: &Paths, timeout: Duration) -> Result<()> {
     let deadline = Instant::now() + timeout;
-    loop {
-        match UnixStream::connect(sock) {
-            Ok(s) => {
-                drop(s);
-                if Instant::now() >= deadline {
-                    return Err(eyre!(
-                        "timed out waiting for bougied to release {} after {:?}",
-                        sock.display(),
-                        timeout
-                    ));
-                }
-                std::thread::sleep(SPAWN_POLL);
-            }
-            Err(_) => return Ok(()),
+    while !transport::daemon_gone(paths) {
+        if Instant::now() >= deadline {
+            return Err(eyre!(
+                "timed out waiting for bougied to release {} after {:?}",
+                transport::endpoint(paths),
+                timeout
+            ));
         }
+        std::thread::sleep(SPAWN_POLL);
     }
+    Ok(())
 }
 
 fn spawn_daemon() -> Result<()> {
     let exe = std::env::current_exe().wrap_err("locating current bougie binary for auto-spawn")?;
     eprintln!("(starting bougied)");
-    // arg0("bougied") triggers the shim role in `src/shim.rs`.
     // Null stdin/stdout so the daemon doesn't write to the CLI's tty;
     // stderr goes to `state/bougied.log` so the daemon's tracing (the
     // bougied role defaults its filter to info — see `init_tracing`)
     // and panics survive the detach instead of vanishing. We
-    // intentionally don't wait on the child — when the CLI exits,
-    // init reparents and reaps. The daemon `setsid`s itself at startup
-    // (see bougie_daemon::daemon::run) so it lands in its own session,
-    // detached from this terminal's foreground group — a Ctrl-C here
-    // (e.g. detaching from a log stream) then can't take the daemon or
-    // its services down with it.
+    // intentionally don't wait on the child: it outlives this CLI.
     let stderr = daemon_log_stdio().unwrap_or_else(std::process::Stdio::null);
-    let _child = std::process::Command::new(&exe)
-        .arg0("bougied")
-        .stdin(std::process::Stdio::null())
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(stderr)
+        .stderr(stderr);
+    // arg0("bougied") triggers the shim role in `src/shim.rs`. When the
+    // CLI exits, init reparents and reaps the daemon. It `setsid`s
+    // itself at startup (see bougie_daemon::daemon::run) so it lands in
+    // its own session, detached from this terminal's foreground group —
+    // a Ctrl-C here (e.g. detaching from a log stream) then can't take
+    // the daemon or its services down with it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.arg0("bougied");
+    }
+    // No argv[0] override on Windows: the hidden first argument selects
+    // the role instead. CREATE_NO_WINDOW gives the daemon a hidden
+    // console (so console children it starts later don't pop windows),
+    // and CREATE_NEW_PROCESS_GROUP keeps this terminal's Ctrl-C from
+    // reaching it. Not DETACHED_PROCESS: that cancels CREATE_NO_WINDOW.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.arg(crate::shim::BOUGIED_ARG)
+            .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    }
+    // The daemon outlives this CLI; it must not hold on to our stdio, or a
+    // caller capturing our output (`$(bougie service daemon status)`, a
+    // test harness) waits until the daemon exits. Matters on Windows,
+    // where a child inherits every inheritable handle we have.
+    bougie_platform::process::stop_stdio_inheritance();
+    let _child = cmd
         .spawn()
         .wrap_err_with(|| format!("spawning bougied via {}", exe.display()))?;
     Ok(())
@@ -388,20 +578,19 @@ fn daemon_log_stdio() -> Option<std::process::Stdio> {
     Some(file.into())
 }
 
-fn wait_for_socket(sock: &Path, timeout: Duration) -> Result<()> {
+/// Block until a freshly spawned daemon accepts connections. Probes
+/// with a real connect: on Unix the socket file appears at `bind()`,
+/// before the listener is accepting.
+fn wait_for_daemon(paths: &Paths, timeout: Duration) -> Result<()> {
     let deadline = Instant::now() + timeout;
     loop {
-        // Probe with a real connect — file existence isn't enough
-        // because the daemon `bind()`s before `chmod`, and we want
-        // to wait until the listener is actually accepting.
-        if let Ok(s) = UnixStream::connect(sock) {
-            drop(s);
+        if transport::connect(paths).is_ok() {
             return Ok(());
         }
         if Instant::now() >= deadline {
             return Err(eyre!(
                 "timed out waiting for bougied to bind {} (after {:?})",
-                sock.display(),
+                transport::endpoint(paths),
                 timeout
             ));
         }
@@ -409,7 +598,7 @@ fn wait_for_socket(sock: &Path, timeout: Duration) -> Result<()> {
     }
 }
 
-fn issue_streaming(stream: UnixStream, request: &Value) -> Result<()> {
+fn issue_streaming(stream: Stream, request: &Value) -> Result<()> {
     {
         let mut writer = &stream;
         let payload = serde_json::to_vec(request).wrap_err("serializing request")?;
@@ -457,7 +646,7 @@ fn issue_streaming(stream: UnixStream, request: &Value) -> Result<()> {
     }
 }
 
-fn issue<R: DeserializeOwned>(stream: UnixStream, request: &Value) -> Result<R> {
+fn issue<R: DeserializeOwned>(stream: Stream, request: &Value) -> Result<R> {
     // Send: one request line.
     {
         let mut writer = &stream;
