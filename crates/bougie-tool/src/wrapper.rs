@@ -60,19 +60,22 @@ pub fn render_unix(bougie_stable_bin: &Path, bin_name: &str, vendor_relative_bin
     )
 }
 
-/// Write `content` to `path` and chmod 0755 on Unix.
+/// Atomically write `content` to `path` as mode 0755 on Unix. The
+/// launcher may be running while it is reinstalled; replacing it whole
+/// means a running shell never reads a truncated script, and it is never
+/// briefly non-executable.
 #[cfg(unix)]
 pub fn write_executable(path: &Path, content: &str) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .wrap_err_with(|| format!("creating {}", parent.display()))?;
     }
-    std::fs::write(path, content)
-        .wrap_err_with(|| format!("writing wrapper {}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-        .wrap_err_with(|| format!("chmod 0755 {}", path.display()))?;
-    Ok(())
+    let opts = bougie_fs::atomic::Options {
+        mode: bougie_fs::atomic::Mode::Exact(0o755),
+        sync: false,
+    };
+    bougie_fs::atomic::write_with(path, content, opts)
+        .wrap_err_with(|| format!("writing wrapper {}", path.display()))
 }
 
 #[cfg(not(unix))]

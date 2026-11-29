@@ -452,6 +452,12 @@ fn rewrite_env_php_sockets(
     Some((out, changed))
 }
 
+/// Atomic replacement that keeps the file's existing mode (project files).
+const PRESERVE_MODE: bougie_fs::atomic::Options = bougie_fs::atomic::Options {
+    mode: bougie_fs::atomic::Mode::Preserve,
+    sync: false,
+};
+
 /// Repoint stale bougie socket paths in `<project>/app/etc/env.php` at the
 /// project's stable connection socket. Best-effort + stderr-only: a shop
 /// that never touched env.php (no Magento) or has no stale paths is a
@@ -467,7 +473,9 @@ fn repoint_env_php_sockets(project_root: &std::path::Path, paths: &bougie_paths:
     }) else {
         return;
     };
-    match std::fs::write(&env_php_path, new_text) {
+    // Atomic, keeping env.php's mode: php-fpm reads it on every request,
+    // and an in-place truncate showed Magento an empty config.
+    match bougie_fs::atomic::write_with(&env_php_path, new_text, PRESERVE_MODE) {
         Ok(()) => eprintln!(
             "note: repointed {} stale service socket path(s) in app/etc/env.php at this \
              project's stable socket:\n         {}",

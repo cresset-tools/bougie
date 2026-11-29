@@ -1681,7 +1681,7 @@ fn ext_fragment_is_stale(conf_d: &std::path::Path, name: &str, php_minor: Partia
 /// are kept.
 ///
 /// This is the system-branch counterpart to
-/// [`replicate_install_conf_d`]'s wipe-and-replicate: without it, a
+/// [`replicate_install_conf_d`]'s replicate-and-prune: without it, a
 /// project crossing from a managed interpreter to a system one keeps
 /// loading the managed minor's `.so`s and PHP errors on startup.
 fn reconcile_system_conf_d(
@@ -1890,6 +1890,14 @@ fn exact(v: Version) -> VersionLike {
 /// canonical source of truth for them. User tunables belong in their
 /// own fragment file (e.g. `15-mytunables.ini`), not by editing
 /// bougie-managed `00-*` files.
+///
+/// Runs on every sync, including the implicit one in `bougie run`, while
+/// other PHP processes may be starting. So fragments are never deleted
+/// ahead of being rewritten: each one is replaced atomically (and only
+/// when its content changed), and only fragments the install no longer
+/// ships are removed, after the new set is in place. Deleting first left
+/// a window in which a starting PHP saw no `00-` fragments at all and
+/// fataled for lack of `pdo_mysql`, `mbstring` and the rest.
 fn replicate_install_conf_d(
     install: &std::path::Path,
     project_root: &std::path::Path,
@@ -1902,22 +1910,7 @@ fn replicate_install_conf_d(
     let dst = bougie_paths::project::confd(project_root);
     std::fs::create_dir_all(&dst).map_err(|e| eyre!("creating {}: {e}", dst.display()))?;
 
-    // Drop any existing 00- fragments first so removed-from-install
-    // extensions don't linger.
-    if let Ok(entries) = std::fs::read_dir(&dst) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if name.starts_with("00-")
-                && std::path::Path::new(name)
-                    .extension()
-                    .is_some_and(|e| e == "ini")
-            {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
-
+    let mut wanted: BTreeSet<String> = BTreeSet::new();
     for entry in std::fs::read_dir(&src).map_err(|e| eyre!("reading {}: {e}", src.display()))? {
         let entry = entry.map_err(|e| eyre!("dir entry: {e}"))?;
         let name = entry.file_name();
@@ -1935,10 +1928,14 @@ fn replicate_install_conf_d(
         }
         let body = std::fs::read_to_string(entry.path())
             .map_err(|e| eyre!("reading {}: {e}", entry.path().display()))?;
-        let dst_path = dst.join(format!("00-{name}"));
+        let dst_name = format!("00-{name}");
+        let dst_path = dst.join(&dst_name);
         let with_header = format!("; managed by bougie — do not edit\n{body}");
-        std::fs::write(&dst_path, with_header)
-            .map_err(|e| eyre!("writing {}: {e}", dst_path.display()))?;
+        if std::fs::read_to_string(&dst_path).ok().as_deref() != Some(with_header.as_str()) {
+            bougie_fs::atomic::write(&dst_path, with_header)
+                .map_err(|e| eyre!("writing {}: {e:#}", dst_path.display()))?;
+        }
+        wanted.insert(dst_name);
 
         // If an earlier sync wrote a non-00 `<NN>-<ext>.ini` for this
         // ext (back when it wasn't in the install's baseline set), it
@@ -1950,6 +1947,24 @@ fn replicate_install_conf_d(
         // leave user-authored fragments (no header) alone.
         if let Some(ext_name) = ext_name_only(name) {
             remove_stale_composer_write_fragment(&dst, ext_name)?;
+        }
+    }
+
+    // Now that the current set is in place, drop 00- fragments for
+    // extensions the install no longer ships (or this project opted out
+    // of), so they don't linger.
+    if let Ok(entries) = std::fs::read_dir(&dst) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name.starts_with("00-")
+                && std::path::Path::new(name)
+                    .extension()
+                    .is_some_and(|e| e == "ini")
+                && !wanted.contains(name)
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
     Ok(())
@@ -2219,10 +2234,19 @@ fn write_shims(project_root: &std::path::Path) -> Result<PathBuf> {
         let link = bin_dir.join(name);
         #[cfg(not(unix))]
         let link = bin_dir.join(format!("{name}.exe"));
-        if link.exists() || link.symlink_metadata().is_ok() {
-            std::fs::remove_file(&link)?;
+        // Replaced atomically on Unix: removing first left a moment with
+        // no `vendor/bougie/bin/php`, in which a concurrent exec got
+        // ENOENT or fell through to the system php, and two concurrent
+        // syncs could trip over each other's remove/symlink.
+        #[cfg(unix)]
+        bougie_fs::atomic::symlink(&bougie_bin, &link)?;
+        #[cfg(not(unix))]
+        {
+            if link.exists() || link.symlink_metadata().is_ok() {
+                std::fs::remove_file(&link)?;
+            }
+            link_shim(&bougie_bin, &link)?;
         }
-        link_shim(&bougie_bin, &link)?;
     }
     // Client tools of the project's declared services (mysqldump,
     // redis-cli, rabbitmqctl, …) ride alongside, so everything that
@@ -2255,10 +2279,7 @@ fn write_client_shims(
         for client in entry.clients {
             let link = bin_dir.join(client.name);
             if wanted {
-                if link.symlink_metadata().is_ok() {
-                    std::fs::remove_file(&link)?;
-                }
-                link_shim(bougie_bin, &link)?;
+                bougie_fs::atomic::symlink(bougie_bin, &link)?;
             } else if is_bougie_owned_link(&link) {
                 std::fs::remove_file(&link)?;
             }
@@ -2328,10 +2349,6 @@ fn stage_local_bougie(bin_dir: &std::path::Path, bougie_bin: &std::path::Path) -
 /// hardlinking `php.exe` to `bougie.exe` is enough for the shim
 /// dispatcher to detect the `Role::Php` invocation.
 #[cfg(unix)]
-fn link_shim(target: &std::path::Path, link: &std::path::Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2866,6 +2883,59 @@ mod tests {
         // fragments are out of scope for baseline opt-out.)
         assert!(dst.join("00-20-mbstring.ini").exists());
         assert!(!dst.join("00-20-readline.ini").exists());
+    }
+
+    /// Re-sync replaces in place rather than wiping first: an unchanged
+    /// fragment is left untouched (same inode, so a PHP starting
+    /// mid-sync always finds it), a changed one is replaced, and ones the
+    /// install dropped, or the project opted out of, are pruned.
+    #[cfg(unix)]
+    #[test]
+    fn replicate_updates_in_place_and_prunes_dropped_fragments() {
+        use std::os::unix::fs::MetadataExt;
+        let install = TempDir::new().unwrap();
+        let project = TempDir::new().unwrap();
+        let src = install.path().join("etc/php/conf.d");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("20-ctype.ini"), "extension=ctype\n").unwrap();
+        std::fs::write(src.join("20-intl.ini"), "extension=intl\n").unwrap();
+        std::fs::write(src.join("20-readline.ini"), "extension=readline\n").unwrap();
+        std::fs::write(src.join("20-gone.ini"), "extension=gone\n").unwrap();
+        replicate_install_conf_d(install.path(), project.path(), &BTreeSet::new()).unwrap();
+
+        let dst = project.path().join("vendor/bougie/conf.d");
+        let ino = |name: &str| std::fs::metadata(dst.join(name)).unwrap().ino();
+        let ctype_ino = ino("00-20-ctype.ini");
+
+        std::fs::remove_file(src.join("20-gone.ini")).unwrap();
+        std::fs::write(src.join("20-intl.ini"), "extension=intl\nintl.x=1\n").unwrap();
+        let opt_out: BTreeSet<String> = ["readline".to_owned()].into_iter().collect();
+        replicate_install_conf_d(install.path(), project.path(), &opt_out).unwrap();
+
+        assert_eq!(
+            ino("00-20-ctype.ini"),
+            ctype_ino,
+            "unchanged fragment was rewritten"
+        );
+        assert!(
+            std::fs::read_to_string(dst.join("00-20-intl.ini"))
+                .unwrap()
+                .ends_with("extension=intl\nintl.x=1\n")
+        );
+        assert!(
+            !dst.join("00-20-gone.ini").exists(),
+            "dropped fragment lingered"
+        );
+        assert!(
+            !dst.join("00-20-readline.ini").exists(),
+            "opted-out fragment lingered"
+        );
+        let names: Vec<String> = std::fs::read_dir(&dst)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert_eq!(names, Vec::<String>::new(), "temp files left behind");
     }
 
     /// Reproduces the `Module "<ext>" is already loaded` warning seen

@@ -32,6 +32,9 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// Per-process counter that, with the pid, makes temp names unique.
+static TEMP_SEQ: AtomicU32 = AtomicU32::new(0);
+
 /// Permission bits for the replacement file. Ignored on non-Unix.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -42,9 +45,14 @@ pub enum Mode {
     /// Exactly these bits, regardless of umask. The temp file is created
     /// with them, so use this for files holding secrets (`0o600`).
     Exact(u32),
-    /// The current file's bits if it exists, else these. For files the
-    /// user or the system owns (`/etc/hosts`, `app/etc/env.php`).
+    /// The current file's bits if it exists, else these. For system
+    /// files whose mode must not depend on umask (`/etc/hosts`).
     PreserveOr(u32),
+    /// The current file's bits if it exists, else [`Mode::Default`]. For
+    /// files in the user's project (`app/etc/env.php`, `composer.json`):
+    /// a rewrite keeps whatever mode they chose, and a new file gets
+    /// their umask like any other file they create.
+    Preserve,
 }
 
 /// Options for [`write_with`].
@@ -91,6 +99,38 @@ pub fn write_with(path: &Path, bytes: impl AsRef<[u8]>, opts: Options) -> Result
     result
 }
 
+/// Atomically point the symlink `link` at `target`, replacing whatever
+/// is at `link` (a file or another symlink). The new link is created
+/// under a unique temp name and renamed over `link`, so `link` resolves
+/// throughout — removing it first left a gap in which an exec of it got
+/// `ENOENT` — and concurrent callers can't fail each other with
+/// `EEXIST`/`ENOENT`. No-op when `link` already points at `target`.
+#[cfg(unix)]
+pub fn symlink(target: &Path, link: &Path) -> Result<()> {
+    if fs::read_link(link).is_ok_and(|t| t == target) {
+        return Ok(());
+    }
+    let dir = parent_dir(link)?;
+    let name = link
+        .file_name()
+        .ok_or_else(|| eyre!("{} has no file name", link.display()))?
+        .to_string_lossy()
+        .into_owned();
+    let tmp = loop {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!(".{name}.{}.{seq}.link.tmp", std::process::id()));
+        match std::os::unix::fs::symlink(target, &tmp) {
+            Ok(()) => break tmp,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e).wrap_err_with(|| format!("creating {}", tmp.display())),
+        }
+    };
+    fs::rename(&tmp, link).or_else(|e| {
+        let _ = fs::remove_file(&tmp);
+        Err(e).wrap_err_with(|| format!("replacing {} with {}", link.display(), tmp.display()))
+    })
+}
+
 /// The directory the temp file goes in: the target's parent, or `.` for
 /// a bare file name.
 fn parent_dir(path: &Path) -> Result<&Path> {
@@ -107,6 +147,9 @@ fn resolve_mode(path: &Path, mode: Mode) -> Option<u32> {
     use std::os::unix::fs::PermissionsExt as _;
     match mode {
         Mode::Default => None,
+        Mode::Preserve => fs::metadata(path)
+            .ok()
+            .map(|m| m.permissions().mode() & 0o7777),
         Mode::Exact(m) => Some(m),
         Mode::PreserveOr(fallback) => {
             Some(fs::metadata(path).map_or(fallback, |m| m.permissions().mode() & 0o7777))
@@ -122,9 +165,8 @@ fn resolve_mode(_path: &Path, _mode: Mode) -> Option<u32> {
 /// Create `.<name>.<pid>.<seq>.tmp` in `dir`. `create_new` steps past a
 /// leftover from a crashed process that had the same pid.
 fn create_temp(dir: &Path, name: &str, mode: Option<u32>) -> Result<(PathBuf, File)> {
-    static SEQ: AtomicU32 = AtomicU32::new(0);
     loop {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
         let mut open = OpenOptions::new();
         open.write(true).create_new(true);
@@ -284,5 +326,74 @@ mod tests {
             0o600
         );
         assert_eq!(fs::read_to_string(&p).unwrap(), "b");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserve_keeps_existing_bits_and_new_files_follow_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let td = TempDir::new().unwrap();
+        let opts = Options {
+            mode: Mode::Preserve,
+            sync: false,
+        };
+        let bits = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        // New file: same bits a plain fs::write gets.
+        let reference = td.path().join("reference");
+        fs::write(&reference, "x").unwrap();
+        let p = td.path().join("env.php");
+        write_with(&p, "a", opts).unwrap();
+        assert_eq!(bits(&p), bits(&reference));
+        // Existing file: its bits survive a rewrite, even unusual ones.
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o660)).unwrap();
+        write_with(&p, "b", opts).unwrap();
+        assert_eq!(bits(&p), 0o660);
+        assert_eq!(fs::read_to_string(&p).unwrap(), "b");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_replaces_file_or_link_and_is_idempotent() {
+        let td = TempDir::new().unwrap();
+        let (a, b) = (td.path().join("a"), td.path().join("b"));
+        let link = td.path().join("php");
+        // Over a regular file.
+        fs::write(&link, "not a link").unwrap();
+        symlink(&a, &link).unwrap();
+        assert_eq!(fs::read_link(&link).unwrap(), a);
+        // Over a link to elsewhere, and again to the same target.
+        symlink(&b, &link).unwrap();
+        symlink(&b, &link).unwrap();
+        assert_eq!(fs::read_link(&link).unwrap(), b);
+        assert_eq!(leftovers(td.path(), &["php"]), Vec::<String>::new());
+    }
+
+    /// Readers resolving the link while it is repointed concurrently must
+    /// always find it (remove-then-symlink left a gap with no link).
+    #[cfg(unix)]
+    #[test]
+    fn symlink_never_disappears_while_repointed() {
+        use std::sync::atomic::AtomicBool;
+        let td = TempDir::new().unwrap();
+        let targets = [td.path().join("a"), td.path().join("b")];
+        let link = td.path().join("php");
+        symlink(&targets[0], &link).unwrap();
+        let stop = AtomicBool::new(false);
+        let missing = std::thread::scope(|s| {
+            for t in &targets {
+                let (link, stop) = (&link, &stop);
+                s.spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        symlink(t, link).unwrap();
+                    }
+                });
+            }
+            let missing = (0..20_000)
+                .filter(|_| fs::read_link(&link).is_err())
+                .count();
+            stop.store(true, Ordering::Relaxed);
+            missing
+        });
+        assert_eq!(missing, 0, "link was absent during a repoint");
     }
 }
