@@ -4,54 +4,94 @@
 //! through `src/shim.rs`. The CLI auto-spawns the daemon on the first
 //! `bougie service …` invocation; subsequent commands reuse the
 //! running daemon over the Unix socket at
-//! `$BOUGIE_HOME/state/bougied.sock` (mode 0600).
+//! `$BOUGIE_HOME/state/bougied.sock` (mode 0600). On Windows the
+//! role is selected with a hidden `__bougied` argument and the daemon
+//! listens on a named pipe; see `daemon/windows.rs`.
 //!
 //! Phase 1 ships the listener, signal handling, singleton enforcement
 //! via flock on `bougied.pid`, and the daemon-level IPC methods
 //! (`status`, `daemon.version`, `daemon.shutdown`). Service
 //! supervision lands in Phase 3.
 
+// Portable core: IPC, the catalog, the tenant ledger and credentials.
+// These build on every platform so the CLI can share their vocabulary
+// and a Windows bougied can answer the daemon-level methods.
 pub mod catalog;
-pub mod cgroup;
 pub mod credentials;
 pub mod endpoint;
-pub mod health;
 pub mod instance;
 pub mod ipc;
 pub mod logs;
-pub mod migrate;
 pub mod ports;
-pub mod provisioners;
-pub mod sandbox;
 mod state;
-pub mod store_fetch;
 pub mod store_layout;
-pub mod supervisor;
 pub mod tenant_env;
 pub mod tenants;
+
+// Service supervision: spawning through bougie-babysit, cgroups /
+// process groups, sandbox-run, health probes over Unix sockets, the
+// per-service provisioners, and cross-version data migration.
+// Unix-only until the Windows supervisor port (Job Objects + named
+// pipes) lands.
+#[cfg(unix)]
+pub mod cgroup;
+#[cfg(unix)]
+pub mod health;
+#[cfg(unix)]
+pub mod migrate;
+#[cfg(unix)]
+pub mod provisioners;
+#[cfg(unix)]
+pub mod sandbox;
+#[cfg(unix)]
+pub mod store_fetch;
+#[cfg(unix)]
+pub mod supervisor;
 
 /// Saturating conversion of a `Duration` to `u64` of milliseconds.
 /// Used for tracing fields and IPC payloads; `Duration::as_millis()`
 /// returns `u128`, but truncation is only theoretically reachable past
 /// ~584 million years.
+#[cfg(unix)]
 #[inline]
 fn duration_to_ms_u64(d: std::time::Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
+// Windows runtime: a named-pipe listener answering the daemon-level
+// methods only (no supervisor yet). See `daemon/windows.rs`.
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::run;
+
+// The Unix runtime below: singleton flock, Unix-socket listener,
+// supervisor tick, restore / drain.
+#[cfg(unix)]
 use bougie_paths::Paths;
+#[cfg(unix)]
 use eyre::{Result, WrapErr};
+#[cfg(unix)]
 use rustix::fs::{FlockOperation, flock};
+#[cfg(unix)]
 use std::fs::OpenOptions;
+#[cfg(unix)]
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::process::ExitCode;
+#[cfg(unix)]
 use std::sync::Arc;
+#[cfg(unix)]
 use tokio::net::UnixListener;
+#[cfg(unix)]
 use tokio::sync::watch;
 
+#[cfg(unix)]
 use state::DaemonState;
 
+#[cfg(unix)]
 /// Entry point for the `bougied` argv[0] role. Called from `shim::exec`.
 pub fn run(paths: Paths) -> Result<ExitCode> {
     // Detach into our own session before doing anything else.
@@ -148,6 +188,7 @@ pub fn run(paths: Paths) -> Result<ExitCode> {
     Ok(exit)
 }
 
+#[cfg(unix)]
 /// Migrate pre-multi-instance service state into the version-keyed
 /// layout: `state/services/<name>/{data,tenants.json,…}` becomes
 /// `state/services/<name>/<default-version>/…`.
@@ -204,6 +245,7 @@ fn migrate_legacy_service_state(paths: &Paths) {
     }
 }
 
+#[cfg(unix)]
 async fn serve(paths: Paths) -> Result<ExitCode> {
     let sock_path = paths.bougied_sock();
     // Remove any stale socket from a previous run that exited
@@ -341,6 +383,7 @@ async fn serve(paths: Paths) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+#[cfg(unix)]
 /// Re-spawn the services that were `up` before this daemon (re)started.
 ///
 /// bougied holds its running-set in memory, so a restart — the CLI
@@ -416,6 +459,7 @@ async fn restore_services(state: &Arc<DaemonState>) {
     }
 }
 
+#[cfg(unix)]
 /// User-facing catalog instances that still have ≥1 provisioned tenant —
 /// the set the user has `up` and not `down`, as `(name, version)` pairs.
 /// Scans every version's ledger so a multi-version service resurfaces all
@@ -462,6 +506,7 @@ async fn wanted_services(paths: &Paths) -> Vec<(&'static str, String)> {
     wanted
 }
 
+#[cfg(unix)]
 async fn drain(state: &Arc<DaemonState>) {
     use crate::daemon::{instance::Instance, supervisor::ServiceState};
     let running: Vec<Instance> = {
@@ -488,6 +533,7 @@ async fn drain(state: &Arc<DaemonState>) {
     }
 }
 
+#[cfg(unix)]
 async fn accept_loop(
     listener: UnixListener,
     state: Arc<DaemonState>,
@@ -522,6 +568,7 @@ async fn accept_loop(
     }
 }
 
+#[cfg(unix)]
 async fn shutdown_signal() {
     use tokio::signal::unix::{SignalKind, signal};
     let mut sigint = signal(SignalKind::interrupt()).expect("install SIGINT handler");
@@ -532,7 +579,7 @@ async fn shutdown_signal() {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::daemon::catalog;

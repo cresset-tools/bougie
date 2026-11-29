@@ -74,9 +74,14 @@ jobs:
           # `cargo build` on Windows.
           # The `test-fixtures` feature gates the fake-redis bin, which
           # is Unix-only test infrastructure — skip it on Windows.
+          # `bougie-daemon` is built and unit-tested too: its portable
+          # core (IPC, catalog, tenant ledger, credentials) compiles on
+          # Windows while the supervisor modules stay `cfg(unix)`, and
+          # this keeps that split from rotting before the Windows
+          # daemon port lands. (`&&` is fine: the runner shell is pwsh.)
           - os: windows-latest
-            build_cmd: cargo build -p bougie
-            test_cmd: cargo test -p bougie --lib --test windows_smoke
+            build_cmd: cargo build -p bougie && cargo build -p bougie-daemon --all-targets
+            test_cmd: cargo test -p bougie --lib --test windows_smoke && cargo test -p bougie-daemon --lib
     steps:
       # No `lfs: true`: the only LFS-tracked blobs were the cross-check
       # corpus fixtures, which this matrix never reads (the corpus tests

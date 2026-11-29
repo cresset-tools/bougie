@@ -198,7 +198,7 @@ pub fn run(
     // Unix-only: the daemon doesn't run on Windows in Phase 1.
     #[cfg(unix)]
     if let Ok(paths) = Paths::from_env()
-        && paths.bougied_sock().exists()
+        && crate::commands::service::client::daemon_present(&paths)
     {
         for (k, v) in super::env::fetch_service_env(&paths, &project_root) {
             cmd.env(k, v);
@@ -454,7 +454,7 @@ fn run_composer_script(
 
     let service_env: Vec<(String, String)> = Paths::from_env()
         .ok()
-        .filter(|paths| paths.bougied_sock().exists())
+        .filter(crate::commands::service::client::daemon_present)
         .map(|paths| super::env::fetch_service_env(&paths, project_root))
         .unwrap_or_default();
 

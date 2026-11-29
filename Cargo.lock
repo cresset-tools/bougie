@@ -542,6 +542,7 @@ dependencies = [
  "bougie-platform",
  "bougie-server",
  "eyre",
+ "getrandom 0.4.3",
  "reqwest",
  "rustix",
  "sandbox-run",
@@ -658,6 +659,7 @@ dependencies = [
  "etcetera",
  "eyre",
  "sha2 0.11.1",
+ "tempfile",
 ]
 
 [[package]]
@@ -676,6 +678,7 @@ version = "0.57.2"
 dependencies = [
  "bougie-errors",
  "eyre",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -755,6 +758,7 @@ dependencies = [
  "bougie-errors",
  "bougie-fs",
  "bougie-paths",
+ "bougie-platform",
  "eyre",
  "flate2",
  "reqwest",
