@@ -47,9 +47,16 @@ struct DaemonStatusReply {
     services: Vec<ServiceRow>,
 }
 
+/// What `daemon status` calls the endpoint in text output. The field
+/// stays `socket` in JSON so scripts keep working.
+#[cfg(unix)]
+const ENDPOINT_LABEL: &str = "socket:";
+#[cfg(windows)]
+const ENDPOINT_LABEL: &str = "pipe:  ";
+
 impl Render for StatusResult {
     fn render_text(&self, w: &mut dyn Write) -> io::Result<()> {
-        writeln!(w, "bougied socket: {}", self.socket)?;
+        writeln!(w, "bougied {ENDPOINT_LABEL} {}", self.socket)?;
         match self.pid {
             Some(pid) => writeln!(w, "bougied pid:    {pid}")?,
             None => writeln!(w, "bougied pid:    (not running)")?,
@@ -78,7 +85,7 @@ pub fn status(format: OutputFormat) -> Result<ExitCode> {
     let pid = read_pid(&paths);
     let result = StatusResult {
         schema_version: 1,
-        socket: paths.bougied_sock().display().to_string(),
+        socket: client::endpoint(&paths),
         pid,
         log: paths.bougied_log().display().to_string(),
         services: reply.services,
@@ -128,9 +135,9 @@ impl Render for StopResult {
 
 pub fn stop(format: OutputFormat) -> Result<ExitCode> {
     let paths = Paths::from_env()?;
-    // If the socket isn't there, bougied isn't running — return OK
+    // If nothing is listening, bougied isn't running — return OK
     // (idempotent stop is the user-friendly behavior).
-    if !paths.bougied_sock().exists() {
+    if !client::daemon_present(&paths) {
         let result = StopResult {
             schema_version: 1,
             ok: true,

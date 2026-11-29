@@ -31,7 +31,6 @@ pub enum Role {
     /// portable `#!/usr/bin/env -S bougie run --script` can't be used).
     /// Routes straight to `bougie run --script <script> [args]`.
     ScriptRun,
-    #[cfg(unix)]
     Bougied,
     #[cfg(unix)]
     Babysit,
@@ -54,7 +53,6 @@ impl Role {
             Self::Composer => "composer",
             Self::Unzip => "unzip",
             Self::ScriptRun => "bougie-run",
-            #[cfg(unix)]
             Self::Bougied => "bougied",
             #[cfg(unix)]
             Self::Babysit => "bougie-babysit",
@@ -62,6 +60,25 @@ impl Role {
             Self::ServiceClient { tool, .. } => tool,
         }
     }
+}
+
+/// Hidden first argument that selects the `bougied` role: `bougie
+/// __bougied`. The CLI spawns the daemon this way on Windows, where
+/// `std::process::Command` can't override argv[0]. (An env var would
+/// leak into every process the daemon later spawns, and a separate
+/// `bougied.exe` link would go stale after `bougie self update`.)
+/// Accepted on Unix too, so either spelling starts the daemon anywhere.
+pub const BOUGIED_ARG: &str = "__bougied";
+
+/// Role for this process: from argv[0] (the shim symlinks and links),
+/// else `Bougied` when the first argument is [`BOUGIED_ARG`].
+pub fn role_from_args(args: &[std::ffi::OsString]) -> Option<Role> {
+    let argv0 = args.first()?;
+    if let Some(role) = role_from_argv0(argv0) {
+        return Some(role);
+    }
+    (args.get(1).map(std::ffi::OsString::as_os_str) == Some(OsStr::new(BOUGIED_ARG)))
+        .then_some(Role::Bougied)
 }
 
 pub fn role_from_argv0(argv0: &OsStr) -> Option<Role> {
@@ -85,7 +102,6 @@ pub fn role_from_argv0(argv0: &OsStr) -> Option<Role> {
         "composer" => Some(Role::Composer),
         "unzip" => Some(Role::Unzip),
         "bougie-run" => Some(Role::ScriptRun),
-        #[cfg(unix)]
         "bougied" => Some(Role::Bougied),
         #[cfg(unix)]
         "bougie-babysit" => Some(Role::Babysit),
@@ -139,8 +155,8 @@ pub fn exec(role: Role) -> Result<ExitCode> {
 
     // The bougied role is also project-agnostic: it's a per-user
     // long-lived supervisor, not bound to any single project. The CLI
-    // auto-spawns it via `current_exe()` with argv[0] = "bougied".
-    #[cfg(unix)]
+    // auto-spawns it via `current_exe()` with argv[0] = "bougied" on Unix,
+    // or with the [`BOUGIED_ARG`] first argument on Windows.
     if role == Role::Bougied {
         let paths = Paths::from_env()?;
         return bougie_daemon::daemon::run(paths);
@@ -257,7 +273,6 @@ pub fn exec(role: Role) -> Result<ExitCode> {
         Role::Composer => unreachable!("composer role handled above"),
         Role::Unzip => unreachable!("unzip role handled above"),
         Role::ScriptRun => unreachable!("bougie-run role handled above"),
-        #[cfg(unix)]
         Role::Bougied => unreachable!("bougied role handled above"),
         #[cfg(unix)]
         Role::Babysit => unreachable!("babysit role handled above"),
@@ -520,7 +535,24 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[test]
+    fn bougied_arg_selects_the_daemon_role() {
+        let args = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(
+            role_from_args(&args(&["bougie", BOUGIED_ARG])),
+            Some(Role::Bougied)
+        );
+        // Only as the first argument: anywhere else it belongs to a
+        // subcommand (or is a typo) and must reach clap untouched.
+        assert_eq!(role_from_args(&args(&["bougie", "run", BOUGIED_ARG])), None);
+        assert_eq!(role_from_args(&args(&["bougie"])), None);
+        // argv[0] roles still win.
+        assert_eq!(
+            role_from_args(&args(&["php", BOUGIED_ARG])),
+            Some(Role::Php)
+        );
+    }
+
     #[test]
     fn detects_bougied_role() {
         assert_eq!(

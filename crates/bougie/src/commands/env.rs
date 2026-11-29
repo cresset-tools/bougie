@@ -107,7 +107,7 @@ pub fn service_env(project_root: &Path) -> Vec<(String, String)> {
     #[cfg(unix)]
     {
         if let Ok(paths) = Paths::from_env()
-            && paths.bougied_sock().exists()
+            && crate::commands::service::client::daemon_present(&paths)
         {
             return fetch_service_env(&paths, project_root);
         }

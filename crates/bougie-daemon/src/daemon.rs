@@ -4,7 +4,9 @@
 //! through `src/shim.rs`. The CLI auto-spawns the daemon on the first
 //! `bougie service …` invocation; subsequent commands reuse the
 //! running daemon over the Unix socket at
-//! `$BOUGIE_HOME/state/bougied.sock` (mode 0600).
+//! `$BOUGIE_HOME/state/bougied.sock` (mode 0600). On Windows the
+//! role is selected with a hidden `__bougied` argument and the daemon
+//! listens on a named pipe; see `daemon/windows.rs`.
 //!
 //! Phase 1 ships the listener, signal handling, singleton enforcement
 //! via flock on `bougied.pid`, and the daemon-level IPC methods
@@ -56,10 +58,15 @@ fn duration_to_ms_u64(d: std::time::Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
-// The daemon runtime below (singleton lock, listener, supervisor tick,
-// restore / drain) is Unix-only for now. Windows gets its own entry
-// point (named-pipe listener) in a follow-up; until then the portable
-// modules above build there without a `run`.
+// Windows runtime: a named-pipe listener answering the daemon-level
+// methods only (no supervisor yet). See `daemon/windows.rs`.
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::run;
+
+// The Unix runtime below: singleton flock, Unix-socket listener,
+// supervisor tick, restore / drain.
 #[cfg(unix)]
 use bougie_paths::Paths;
 #[cfg(unix)]

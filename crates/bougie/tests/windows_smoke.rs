@@ -140,3 +140,169 @@ fn telemetry_flush_spawn_does_not_delay_the_command() {
         started.elapsed()
     );
 }
+
+// -------------------- bougied on Windows --------------------
+//
+// bougied runs on Windows over a named pipe and answers the daemon-level
+// methods; it supervises no services yet. No network needed.
+
+/// Upper bound for any single command below. A regression in the
+/// spawn (the daemon holding the CLI's captured stdout open) would
+/// otherwise hang `output()` until the daemon exits, i.e. forever.
+const DAEMON_CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Stops the env's daemon when the test ends, pass or fail, so a failed
+/// assertion doesn't leave a bougied running on the runner.
+struct DaemonGuard<'a>(&'a TestEnv);
+
+impl Drop for DaemonGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .0
+            .bougie()
+            .args(["service", "daemon", "stop"])
+            .timeout(DAEMON_CMD_TIMEOUT)
+            .output();
+    }
+}
+
+fn daemon_pipe(env: &TestEnv) -> String {
+    let out = env
+        .bougie()
+        .args(["--format", "json-v1", "service", "daemon", "status"])
+        .timeout(DAEMON_CMD_TIMEOUT)
+        .output()
+        .expect("running daemon status");
+    assert!(out.status.success(), "status failed: {out:?}");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("status JSON");
+    v["socket"].as_str().expect("socket field").to_string()
+}
+
+/// One raw request over the pipe, returning the terminal frame. Talks
+/// to the daemon directly, past the CLI (which refuses `service.*` on
+/// Windows before it ever reaches bougied).
+fn raw_request(pipe: &str, request: &serde_json::Value) -> serde_json::Value {
+    use std::io::{BufRead, BufReader, Write};
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(pipe)
+        .expect("opening the bougied pipe");
+    writeln!(f, "{request}").expect("writing request");
+    let mut line = String::new();
+    BufReader::new(&f)
+        .read_line(&mut line)
+        .expect("reading reply");
+    serde_json::from_str(line.trim()).expect("reply JSON")
+}
+
+/// Run a command whose stdout is a pipe, and return its stdout once the
+/// pipe closes. Fails (rather than hangs) if the pipe stays open more
+/// than a few seconds after the process has exited: that means a child
+/// it spawned, i.e. bougied, inherited the pipe. `assert_cmd`'s own
+/// `output()` would block forever in that case, timeout or not.
+fn stdout_closing_with_process(mut cmd: std::process::Command) -> String {
+    use std::io::Read;
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawning bougie");
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stdout.read_to_string(&mut s);
+        let _ = tx.send(s);
+    });
+    let status = child.wait().expect("waiting for bougie");
+    assert!(status.success(), "bougie failed: {status}");
+    rx.recv_timeout(std::time::Duration::from_secs(5)).expect(
+        "bougie exited but its stdout stayed open: the auto-spawned \
+         bougied inherited the pipe (see stop_stdio_inheritance)",
+    )
+}
+
+#[test]
+fn bougied_lifecycle_over_named_pipe() {
+    let env = TestEnv::new();
+    let _guard = DaemonGuard(&env);
+
+    // First call auto-spawns the daemon, with our stdout captured.
+    let mut status = std::process::Command::new(assert_cmd::cargo::cargo_bin("bougie"));
+    status
+        .env("BOUGIE_HOME", env.home.path())
+        .env("BOUGIE_CACHE", env.cache.path())
+        .env_remove("RUST_LOG");
+    status.args(["service", "daemon", "status"]);
+    let out = stdout_closing_with_process(status);
+    assert!(out.contains(r"\\.\pipe\bougied-"), "{out}");
+    assert!(out.contains("managed services: 0"), "{out}");
+
+    env.bougie()
+        .args(["service", "daemon", "version"])
+        .timeout(DAEMON_CMD_TIMEOUT)
+        .assert()
+        .success()
+        .stdout(contains(env!("CARGO_PKG_VERSION")));
+
+    // service.* reaches the daemon and is refused with a stable code
+    // (`service.down` has the simplest args to build by hand).
+    let pipe = daemon_pipe(&env);
+    let reply = raw_request(
+        &pipe,
+        &serde_json::json!({
+            "v": 2,
+            "method": "service.down",
+            "args": {"project": env.home.path(), "services": ["redis"]},
+        }),
+    );
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(
+        reply["error"]["code"], "service_unsupported_on_windows",
+        "{reply}"
+    );
+
+    // A second daemon for the same home refuses to start.
+    env.bougie()
+        .arg("__bougied")
+        .timeout(DAEMON_CMD_TIMEOUT)
+        .assert()
+        .failure()
+        .stderr(contains("already running"));
+
+    env.bougie()
+        .args(["service", "daemon", "stop"])
+        .timeout(DAEMON_CMD_TIMEOUT)
+        .assert()
+        .success()
+        .stdout(contains("bougied: stopped"));
+
+    // The pipe is gone once stop returns.
+    let err = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&pipe)
+        .expect_err("pipe should be gone after stop");
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
+
+    // Stopping again is a no-op, not an error.
+    env.bougie()
+        .args(["service", "daemon", "stop"])
+        .timeout(DAEMON_CMD_TIMEOUT)
+        .assert()
+        .success()
+        .stdout(contains("not running"));
+}
+
+/// The rest of `bougie service` is still refused up front on Windows.
+#[test]
+fn service_commands_other_than_daemon_are_refused() {
+    let env = TestEnv::new();
+    env.bougie()
+        .args(["service", "up", "redis"])
+        .timeout(DAEMON_CMD_TIMEOUT)
+        .assert()
+        .failure()
+        .stderr(contains("not supported on Windows yet"));
+}

@@ -57,6 +57,9 @@ fn daemon_version_string() -> String {
 /// future `service.up` calls carry project paths and service lists.
 const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 
+/// How long a client may take to send its request line after connecting.
+const REQUEST_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 // -------------------- Request side --------------------
 
 /// Raw wire envelope: `{"v": 1, "method": "...", "args": {...}}`.
@@ -329,10 +332,17 @@ where
     let mut reader = BufReader::new(read_half).take(MAX_REQUEST_BYTES);
     let mut line = String::new();
 
-    let read = match reader.read_line(&mut line).await {
-        Ok(n) => n,
-        Err(e) => {
+    // Every client writes its one request line straight after connecting,
+    // so a connection that stays silent is a stray (or hostile) opener.
+    // Dropping it keeps it from holding a pipe instance or task forever.
+    let read = match tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_line(&mut line)).await {
+        Ok(Ok(n)) => n,
+        Ok(Err(e)) => {
             tracing::warn!(error = %e, "bougied: reading request line");
+            return;
+        }
+        Err(_) => {
+            tracing::warn!("bougied: no request within {REQUEST_READ_TIMEOUT:?}; closing");
             return;
         }
     };

@@ -52,7 +52,8 @@ pub mod scripts;
 pub mod self_update;
 pub mod self_version;
 pub mod server;
-#[cfg(unix)]
+// Cross-platform for `client` + `daemon` (the bougied IPC client and
+// `service daemon status|stop|version`); every other submodule is Unix-only.
 pub mod service;
 #[cfg(unix)]
 pub mod share;
