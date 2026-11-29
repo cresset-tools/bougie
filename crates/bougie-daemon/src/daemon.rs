@@ -27,13 +27,16 @@ pub mod tenant_env;
 pub mod tenants;
 
 // Service supervision: spawning through bougie-babysit, cgroups /
-// process groups, sandbox-run, health probes over Unix sockets, and the
-// per-service provisioners. Unix-only until the Windows supervisor port
-// (Job Objects + named pipes) lands.
+// process groups, sandbox-run, health probes over Unix sockets, the
+// per-service provisioners, and cross-version data migration.
+// Unix-only until the Windows supervisor port (Job Objects + named
+// pipes) lands.
 #[cfg(unix)]
 pub mod cgroup;
 #[cfg(unix)]
 pub mod health;
+#[cfg(unix)]
+pub mod migrate;
 #[cfg(unix)]
 pub mod provisioners;
 #[cfg(unix)]

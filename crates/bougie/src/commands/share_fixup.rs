@@ -125,7 +125,7 @@ fn ensure_wordpress(mu_plugins: &Path) -> Result<FixupOutcome> {
     }
     fs::create_dir_all(mu_plugins)
         .wrap_err_with(|| format!("creating {}", mu_plugins.display()))?;
-    fs::write(&dest, WORDPRESS_PLUGIN).wrap_err_with(|| format!("writing {}", dest.display()))?;
+    write_project_file(&dest, WORDPRESS_PLUGIN)?;
     Ok(FixupOutcome::InstalledWordPress)
 }
 
@@ -185,7 +185,7 @@ fn write_module_files(project: &Path) -> Result<bool> {
             fs::create_dir_all(parent)
                 .wrap_err_with(|| format!("creating {}", parent.display()))?;
         }
-        fs::write(&dest, contents).wrap_err_with(|| format!("writing {}", dest.display()))?;
+        write_project_file(&dest, contents)?;
         changed = true;
     }
     Ok(changed)
@@ -205,8 +205,20 @@ fn enable_in_env_php(project: &Path) -> Result<bool> {
     let Some(updated) = with_module_enabled(&content) else {
         return Ok(false); // already listed — leave the user's value untouched
     };
-    fs::write(&path, updated).wrap_err_with(|| format!("writing {}", path.display()))?;
+    write_project_file(&path, updated)?;
     Ok(true)
+}
+
+/// Replace a file in the served project atomically, keeping its mode.
+/// The site is live while `share` runs: PHP reads `env.php`, the mu-plugin
+/// and module files on every request, so an in-place truncate could serve
+/// a request from an empty file, and a kill mid-write left the shop broken.
+fn write_project_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
+    let opts = bougie_fs::atomic::Options {
+        mode: bougie_fs::atomic::Mode::Preserve,
+        sync: false,
+    };
+    bougie_fs::atomic::write_with(path, contents, opts)
 }
 
 /// Pure transform: return `env.php` contents with `'Bougie_Share' => 1` added to

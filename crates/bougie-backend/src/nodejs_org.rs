@@ -365,10 +365,11 @@ fn fetch_index(client: &reqwest::blocking::Client, cache_root: &Path) -> Result<
         operation: format!("reading body of {INDEX_URL}"),
         detail: error_chain(&e),
     })?;
-    std::fs::write(&body_path, &body)
-        .wrap_err_with(|| format!("writing {}", body_path.display()))?;
+    // Body first, etag second, each atomic: a truncated body next to a
+    // valid etag would be revalidated with 304 forever and never parse.
+    bougie_fs::atomic::write(&body_path, &body)?;
     if let Some(etag) = new_etag.as_deref() {
-        let _ = std::fs::write(&etag_path, etag);
+        let _ = bougie_fs::atomic::write(&etag_path, etag);
     }
     serde_json::from_slice(&body).wrap_err("parsing fetched index.json")
 }
@@ -405,7 +406,9 @@ fn fetch_shasum(
             operation: format!("reading body of {url}"),
             detail: error_chain(&e),
         })?;
-        let _ = std::fs::write(&cache_path, &text);
+        // Atomic: this cache is never revalidated, so a truncated file
+        // would mean "checksum not found" for this version permanently.
+        let _ = bougie_fs::atomic::write(&cache_path, &text);
         text
     };
 

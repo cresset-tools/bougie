@@ -89,6 +89,10 @@ pub enum Request {
     ServiceEnv(ServiceEnvArgs),
     /// Tail (and optionally follow) a service's log.
     ServiceLogs(ServiceLogsArgs),
+    /// Carry a project's service data from one instance version to
+    /// another (`bougie service upgrade`). See `crate::daemon::migrate`
+    /// (Unix-only).
+    ServiceMigrate(ServiceMigrateArgs),
     /// Read-only: returns the in-binary catalog as JSON. Mirrors what
     /// `bougie service catalog` shows locally; exposed via IPC for
     /// external tooling.
@@ -99,6 +103,14 @@ pub enum Request {
 pub struct ServiceUpArgs {
     pub project: std::path::PathBuf,
     pub services: Vec<ServiceRequest>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ServiceMigrateArgs {
+    pub project: std::path::PathBuf,
+    pub service: String,
+    pub from: String,
+    pub to: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -418,6 +430,9 @@ fn parse_request(line: &str) -> Result<Request, String> {
         "service.restart" => serde_json::from_value::<ServiceRestartArgs>(env.args)
             .map(Request::ServiceRestart)
             .map_err(|e| format!("service.restart args: {e}")),
+        "service.migrate" => serde_json::from_value::<ServiceMigrateArgs>(env.args)
+            .map(Request::ServiceMigrate)
+            .map_err(|e| format!("service.migrate args: {e}")),
         "catalog" => Ok(Request::Catalog),
         "service.env" => serde_json::from_value::<ServiceEnvArgs>(env.args)
             .map(Request::ServiceEnv)
@@ -463,11 +478,14 @@ async fn dispatch(req: Request, state: &Arc<DaemonState>) -> ResultFrame {
         }
         #[cfg(unix)]
         Request::ServiceEnv(args) => service::dispatch_env(state, args.project).await,
+        #[cfg(unix)]
+        Request::ServiceMigrate(args) => service::dispatch_migrate(state, args).await,
         #[cfg(not(unix))]
         Request::ServiceUp(_)
         | Request::ServiceDown(_)
         | Request::ServiceRestart(_)
         | Request::ServiceEnv(_)
+        | Request::ServiceMigrate(_)
         | Request::ServiceLogs(_) => service_unsupported(),
         Request::Catalog => dispatch_catalog(),
     }

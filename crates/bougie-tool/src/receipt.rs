@@ -73,7 +73,10 @@ pub fn write(path: &Path, receipt: &ToolReceipt) -> Result<()> {
         std::fs::create_dir_all(parent)
             .wrap_err_with(|| format!("creating {}", parent.display()))?;
     }
-    std::fs::write(path, text).wrap_err_with(|| format!("writing tool receipt {}", path.display()))
+    // Atomic: a receipt torn by a crash would leave the tool impossible
+    // to upgrade or uninstall.
+    bougie_fs::atomic::write(path, text)
+        .wrap_err_with(|| format!("writing tool receipt {}", path.display()))
 }
 
 /// A single (old, new) PHP upgrade tuple. `bougie php upgrade` accumulates
