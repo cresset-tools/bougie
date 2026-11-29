@@ -532,9 +532,10 @@ fn fetch_releases(client: &reqwest::blocking::Client, cache_root: &Path) -> Resu
         detail: error_chain(&e),
     })?;
 
-    fs::write(&body_path, &body).wrap_err_with(|| format!("writing {}", body_path.display()))?;
+    // Body first, etag second, each atomic (see nodejs_org::fetch_index).
+    bougie_fs::atomic::write(&body_path, &body)?;
     if let Some(etag) = new_etag.as_deref() {
-        let _ = fs::write(&etag_path, etag);
+        let _ = bougie_fs::atomic::write(&etag_path, etag);
     }
 
     serde_json::from_slice(&body).wrap_err("parsing fetched releases.json")

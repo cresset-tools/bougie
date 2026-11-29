@@ -104,8 +104,7 @@ fn write_toml_pin(path: &std::path::Path, version: &str) -> Result<PathBuf> {
         .as_table_mut()
         .ok_or_else(|| eyre::eyre!("[php] is not a table in {}", path.display()))?;
     table["version"] = toml_edit::value(version);
-    std::fs::write(path, doc.to_string())
-        .wrap_err_with(|| format!("writing {}", path.display()))?;
+    write_user_file(path, doc.to_string())?;
     Ok(path.to_path_buf())
 }
 
@@ -137,6 +136,16 @@ fn write_composer_pin(path: &std::path::Path, version: &str) -> Result<PathBuf> 
     php_obj.insert("version".into(), serde_json::Value::String(version.into()));
     let mut s = serde_json::to_string_pretty(&v).wrap_err("encoding composer.json")?;
     s.push('\n');
-    std::fs::write(path, s).wrap_err_with(|| format!("writing {}", path.display()))?;
+    write_user_file(path, s)?;
     Ok(path.to_path_buf())
+}
+
+/// Replace a user-authored file (`bougie.toml`, `composer.json`)
+/// atomically, keeping its mode, so a crash mid-write can't corrupt it.
+fn write_user_file(path: &std::path::Path, contents: String) -> Result<()> {
+    let opts = bougie_fs::atomic::Options {
+        mode: bougie_fs::atomic::Mode::Preserve,
+        sync: false,
+    };
+    bougie_fs::atomic::write_with(path, contents, opts)
 }
