@@ -131,8 +131,8 @@ impl PoolConf<'_> {
              ; Web requests default to 1G — php.ini's 128M default OOMs\n\
              ; Magento pages. `php_value` (not `php_admin_value`) so a\n\
              ; project's own .user.ini / ini_set keeps the final say\n\
-             ; (e.g. Magento's pub/.user.ini). CLI php is set separately\n\
-             ; (memory_limit=-1) in the argv[0] shim.\n\
+             ; (e.g. Magento's pub/.user.ini). CLI php gets memory_limit=-1\n\
+             ; from bougie's cli-defaults/ scan dir instead.\n\
              php_value[memory_limit] = 1G\n\
              ; Dev server: reflect source edits immediately. PHP's default\n\
              ; opcache.revalidate_freq=2 lets opcache serve a cached script\n\

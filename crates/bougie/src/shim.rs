@@ -122,18 +122,33 @@ pub fn role_from_argv0(argv0: &OsStr) -> Option<Role> {
     }
 }
 
-/// Ini overrides bougie injects ahead of the caller's args, for the
-/// **CLI** `php` role only (never `php-fpm`, which keeps the server's
-/// configured limits). Today: lift the memory limit — Magento's
-/// `bin/magento` and Composer routinely blow past php.ini's 128M default,
-/// and `memory_limit=-1` is Magento's own CLI recommendation. Prepended,
-/// so a caller's explicit `-d memory_limit=…` overrides it (PHP uses the
-/// last value given for a directive).
-fn cli_php_prelude_args(role: Role) -> &'static [&'static str] {
-    match role {
-        Role::Php => &["-d", "memory_limit=-1"],
-        _ => &[],
+/// `PHP_INI_SCAN_DIR` for a **system** CLI php: bougie's `cli-defaults/`
+/// layer (the memory-limit lift), then PHP's compile-time scan dir — or
+/// the caller's own `PHP_INI_SCAN_DIR`, when one is set. An empty entry
+/// stands for the compile-time dir (PHP ≥ 7.2), so the system build
+/// keeps loading its own conf.d, and its fragments can still override
+/// the lift (later dirs win per directive).
+///
+/// The lift goes through the environment, never argv: a `-d` flag would
+/// change the command line other tools match on (Magento's
+/// `PublisherConsumerController` greps `ps` for the exact consumer
+/// command it started), and child PHPs never inherit it. Returns `None`
+/// when the layer is unavailable or already present — a nested shim
+/// call inherits the parent's value.
+fn system_php_scan_dir(defaults: &Path, existing: Option<&OsStr>) -> Option<std::ffi::OsString> {
+    #[cfg(windows)]
+    const SEP: &str = ";";
+    #[cfg(not(windows))]
+    const SEP: &str = ":";
+    let existing = existing.unwrap_or_default();
+    let already = std::env::split_paths(existing).any(|dir| dir == defaults);
+    if already {
+        return None;
     }
+    let mut joined = std::ffi::OsString::from(defaults.as_os_str());
+    joined.push(SEP);
+    joined.push(existing);
+    Some(joined)
 }
 
 /// Read `<project>/vendor/bougie/state/resolved`, locate the install in
@@ -217,9 +232,10 @@ pub fn exec(role: Role) -> Result<ExitCode> {
     // System PHP: a `resolved-php-path` marker means sync selected a
     // system interpreter rather than a bougie-managed install. Exec it
     // directly — there is no install tree, and bougie deliberately does
-    // not set PHP_INI_SCAN_DIR (it can't load its ABI-controlled
-    // extensions onto a foreign build, so the system PHP keeps its own
-    // conf.d intact).
+    // not point PHP_INI_SCAN_DIR at the project conf.d (it can't load its
+    // ABI-controlled extensions onto a foreign build, so the system PHP
+    // keeps its own conf.d intact; only the CLI memory-limit layer is
+    // added in front of it).
     if let Some(system_php) = bougie_fs::state::read_project_resolved_php_path(&project_root) {
         return exec_system_php(role, &system_php, args);
     }
@@ -256,10 +272,8 @@ pub fn exec(role: Role) -> Result<ExitCode> {
                 ));
             }
             let mut cmd = std::process::Command::new(&bin);
-            // CLI-only ini defaults (never FPM) — prepended so a caller's
-            // explicit `-d …` still wins (PHP takes the last value for a
-            // directive).
-            cmd.args(cli_php_prelude_args(role));
+            // The CLI memory-limit lift rides in `scan_dir`
+            // (`cli-defaults/`), not argv — see `system_php_scan_dir`.
             cmd.args(&args)
                 .env("PHP_INI_SCAN_DIR", &scan_dir)
                 .env("PHP_BINARY", &bin);
@@ -284,7 +298,8 @@ pub fn exec(role: Role) -> Result<ExitCode> {
 /// Exec a **system** PHP for the `php` / `php-fpm` role. `system_php`
 /// is the absolute path to the system `php` binary recorded in
 /// `resolved-php-path`; the `php-fpm` role resolves a sibling `php-fpm`
-/// next to it. No `PHP_INI_SCAN_DIR` is set (see [`exec`]).
+/// next to it. CLI `php` gets only bougie's `cli-defaults/` layer ahead
+/// of its own scan dir (see [`system_php_scan_dir`]); FPM gets nothing.
 fn exec_system_php(
     role: Role,
     system_php: &Path,
@@ -310,8 +325,15 @@ fn exec_system_php(
         ));
     }
     let mut cmd = std::process::Command::new(&bin);
-    cmd.args(cli_php_prelude_args(role));
     cmd.args(&args).env("PHP_BINARY", &bin);
+    // CLI only: FPM keeps the server's configured limits.
+    if role == Role::Php
+        && let Some(defaults) = Paths::from_env().ok().and_then(|p| p.ensure_cli_defaults())
+        && let Some(scan_dir) =
+            system_php_scan_dir(&defaults, std::env::var_os("PHP_INI_SCAN_DIR").as_deref())
+    {
+        cmd.env("PHP_INI_SCAN_DIR", scan_dir);
+    }
     #[cfg(unix)]
     cmd.arg0(&bin);
     run_and_propagate(cmd, role.name())
@@ -462,13 +484,29 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
 
+    #[cfg(unix)]
     #[test]
-    fn cli_php_lifts_memory_limit_but_not_fpm() {
-        // CLI php gets an unlimited memory_limit prepended; FPM gets
-        // nothing (keeps the server's configured limit).
-        assert_eq!(cli_php_prelude_args(Role::Php), &["-d", "memory_limit=-1"]);
-        assert!(cli_php_prelude_args(Role::PhpFpm).is_empty());
-        assert!(cli_php_prelude_args(Role::Composer).is_empty());
+    fn system_php_scan_dir_layers_defaults_before_compile_time_dir() {
+        let defaults = Path::new("/home/u/.local/share/bougie/cli-defaults");
+        // No caller value: the trailing empty entry is PHP's
+        // compile-time scan dir, so the distro's conf.d still loads.
+        assert_eq!(
+            system_php_scan_dir(defaults, None).unwrap(),
+            OsString::from("/home/u/.local/share/bougie/cli-defaults:")
+        );
+        // A caller's own scan dir is kept, after the lift.
+        assert_eq!(
+            system_php_scan_dir(defaults, Some(OsStr::new("/etc/php/custom"))).unwrap(),
+            OsString::from("/home/u/.local/share/bougie/cli-defaults:/etc/php/custom")
+        );
+        // A nested shim call inherits the layer; don't stack it again.
+        assert_eq!(
+            system_php_scan_dir(
+                defaults,
+                Some(OsStr::new("/home/u/.local/share/bougie/cli-defaults:"))
+            ),
+            None
+        );
     }
 
     #[test]
