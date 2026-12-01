@@ -389,8 +389,11 @@ redis, opensearch, rabbitmq, mailpit, server (the dev HTTP server —
 declared/added as `server`, not `bougie-server`). `mkcert` is a
 separate tool fetched by `bougie server tls install`, not a catalog entry.
 Multiple versions of the same service can run side by side (e.g. `mysql@8.4`
-next to `mysql@8.0` in a sibling project) — each `(name, version)` pair gets
-its own tenant tree and port allocation.
+next to `mysql@8.0` in a sibling project, or opensearch 2.19 next to 3.x) —
+each `(name, version)` pair gets its own tenant tree and port allocation. An
+unpinned service without a lock stays on the release line (major.minor) the
+project already has data on, taking that line's newest patch; only a project
+that never ran the service gets the catalog default.
 
 - `bougie service up [NAMES...] [-d|--detach]` — start declared (or named)
   services and provision this project's tenant. Attaches to the combined log
@@ -413,6 +416,12 @@ its own tenant tree and port allocation.
   service reaches its own client only via `bougie service exec mysql --
   mysql ...` (or `-- mysqldump`, `-- mysqladmin`).
 - `bougie service restart [NAMES...]`
+- `bougie service upgrade NAME [--to VERSION]` — move this project to a newer
+  release line of a service and take its data along (only `opensearch` so far,
+  e.g. 2.19 → 3; one major at a time). `--to` defaults to the newest version
+  bougie ships. The old data is copied, not moved, so pinning the old line
+  again rolls back. Patch bumps on the same line need no upgrade — `up`
+  carries the data over by itself.
 - `bougie service status [NAME]`
 - `bougie service credentials [NAME] [--env]` — print this project's tenant
   connection info — including passwords — for wiring up external clients
