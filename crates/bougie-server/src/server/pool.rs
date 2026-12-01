@@ -1004,8 +1004,26 @@ async fn forward_lines<R>(stream: R, prefix: String, tail: Option<OutputTail>)
 where
     R: tokio::io::AsyncRead + Unpin,
 {
-    let mut reader = BufReader::new(stream).lines();
-    while let Ok(Some(line)) = reader.next_line().await {
+    // Bytes, not `Lines`: php-fpm's `catch_workers_output` cuts a
+    // worker's output into 1024-byte chunks regardless of UTF-8, so a
+    // multi-byte character straddling a cut yields an invalid line.
+    // `Lines::next_line` errors on that, which ended this loop for good
+    // and silently dropped everything php-fpm logged afterwards.
+    let mut reader = BufReader::new(stream);
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+        }
+        let line = String::from_utf8_lossy(&buf);
         if let Some(tail) = &tail {
             tail.push(&line);
         }
@@ -1100,6 +1118,24 @@ mod tests {
             rendered,
             " — recent php-fpm output:\n  Fatal error:  Uncaught RuntimeException: preload boom in /p/preload.php:1"
         );
+    }
+
+    /// php-fpm's `catch_workers_output` cuts a worker's output into
+    /// 1024-byte chunks with no regard for UTF-8, so a multi-byte
+    /// character straddling a cut leaves a line that isn't valid UTF-8.
+    /// Forwarding has to survive it: a strict line decoder errors there
+    /// and every later line php-fpm writes is lost.
+    #[tokio::test]
+    async fn forward_lines_survives_a_line_cut_mid_character() {
+        let tail = OutputTail::default();
+        let input: &[u8] = b"before\nsaid into stdout: \"caf\xc3\nafter\n";
+        forward_lines(input, "[fpm:test]".to_owned(), Some(tail.clone())).await;
+        let rendered = tail.render();
+        assert!(
+            rendered.contains("\n  said into stdout: \"caf\u{fffd}"),
+            "{rendered}"
+        );
+        assert!(rendered.ends_with("\n  after"), "{rendered}");
     }
 
     #[test]

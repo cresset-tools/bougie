@@ -1,6 +1,6 @@
 //! Phase 21: end-to-end `bougie service up rabbitmq` against a real
-//! rabbitmq 4.2.9 binary (with its Erlang/OTP 27.3.4.20 runtime dep,
-//! linked in at `erlang/`) installed from the bougie index.
+//! rabbitmq 4.2.6 binary (with bundled Erlang/OTP 27.3.4.11) from
+//! the bougie index.
 //!
 //! Coverage:
 //!   - bougied spawns rabbitmq-server, the AMQP listener binds
@@ -126,7 +126,7 @@ fn wait_for_broker(env: &TestEnv, timeout: Duration) -> bool {
 fn recorded_port(env: &TestEnv) -> Option<u16> {
     let text = fs::read_to_string(
         env.home_path()
-            .join("state/services/rabbitmq/4.2.9/endpoint.json"),
+            .join("state/services/rabbitmq/4.2.6/endpoint.json"),
     )
     .ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
@@ -192,11 +192,11 @@ fn services_up_or_dump(env: &TestEnv, proj_path: &Path, extra_args: &[&str]) {
 }
 
 /// Best-effort dump of every log file under
-/// `state/services/rabbitmq/4.2.9/log/` for diagnostics. rabbitmq writes
+/// `state/services/rabbitmq/4.2.6/log/` for diagnostics. rabbitmq writes
 /// multiple files (`bougie@localhost.log`, `*_upgrade.log`, etc.)
 /// — we glob the whole dir.
 fn dump_rabbitmq_log(env: &TestEnv, label: &str) {
-    let dir = env.home_path().join("state/services/rabbitmq/4.2.9/log");
+    let dir = env.home_path().join("state/services/rabbitmq/4.2.6/log");
     eprintln!("\n===== rabbitmq logs [{label}] @ {} =====", dir.display());
     let Ok(entries) = fs::read_dir(&dir) else {
         eprintln!("(no log dir yet)");
@@ -268,7 +268,7 @@ impl UnsupervisedBroker {
     /// cookie HOME and mnesia store are exactly the daemon's.
     fn spawn(env: &TestEnv) -> Self {
         let home = env.home_path();
-        let svc = home.join("state/services/rabbitmq/4.2.9");
+        let svc = home.join("state/services/rabbitmq/4.2.6");
         // The tree `pre_start` would have created.
         for dir in ["data", "data/mnesia", "data/home", "log", "run", "conf"] {
             fs::create_dir_all(svc.join(dir)).expect("mkdir service state dir");
@@ -280,7 +280,7 @@ impl UnsupervisedBroker {
             _ => "/usr/bin:/bin".to_string(),
         };
         let port = free_rabbitmq_port();
-        let child = Command::new(home.join("store/rabbitmq-4.2.9/sbin/rabbitmq-server"))
+        let child = Command::new(home.join("store/rabbitmq-4.2.6/sbin/rabbitmq-server"))
             .env_clear()
             .env("HOME", svc.join("data/home"))
             .env("PATH", path)
@@ -365,8 +365,8 @@ fn rabbitmqctl(env: &TestEnv, args: &[&str]) -> (i32, String, String) {
 /// [`rabbitmqctl`] against a `BOUGIE_HOME` by path, for callers that
 /// have no [`TestEnv`] to hand (the drop guard below).
 fn rabbitmqctl_at(bougie_home: &Path, args: &[&str]) -> (i32, String, String) {
-    let ctl = bougie_home.join("store/rabbitmq-4.2.9/sbin/rabbitmqctl");
-    let home = bougie_home.join("state/services/rabbitmq/4.2.9/data/home");
+    let ctl = bougie_home.join("store/rabbitmq-4.2.6/sbin/rabbitmqctl");
+    let home = bougie_home.join("state/services/rabbitmq/4.2.6/data/home");
     // Mirror bougied's ctl PATH (see rabbitmq.rs `ctl_path`): FHS
     // defaults plus the inherited PATH, so rabbitmqctl's shell launchers
     // find coreutils (`dirname`, `readlink`) on non-FHS hosts like
@@ -386,15 +386,15 @@ fn rabbitmqctl_at(bougie_home: &Path, args: &[&str]) -> (i32, String, String) {
         .env("RABBITMQ_NODE_PORT", "5672")
         .env(
             "RABBITMQ_BASE",
-            bougie_home.join("state/services/rabbitmq/4.2.9/data"),
+            bougie_home.join("state/services/rabbitmq/4.2.6/data"),
         )
         .env(
             "RABBITMQ_MNESIA_BASE",
-            bougie_home.join("state/services/rabbitmq/4.2.9/data/mnesia"),
+            bougie_home.join("state/services/rabbitmq/4.2.6/data/mnesia"),
         )
         .env(
             "RABBITMQ_LOG_BASE",
-            bougie_home.join("state/services/rabbitmq/4.2.9/log"),
+            bougie_home.join("state/services/rabbitmq/4.2.6/log"),
         )
         .output()
         .expect("rabbitmqctl");
@@ -432,7 +432,7 @@ fn up_starts_rabbitmq_and_provisions_vhost_user() {
     // Tenant ledger captures the vhost + username + a hex password.
     let tenants = env
         .home_path()
-        .join("state/services/rabbitmq/4.2.9/tenants.json");
+        .join("state/services/rabbitmq/4.2.6/tenants.json");
     let ledger = fs::read_to_string(&tenants).expect("tenants.json");
     let line = ledger.lines().next().expect("at least one tenant line");
     let t: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -500,7 +500,7 @@ fn down_purge_drops_vhost_and_user() {
     // Tenant ledger should be empty (or missing).
     let tenants = env
         .home_path()
-        .join("state/services/rabbitmq/4.2.9/tenants.json");
+        .join("state/services/rabbitmq/4.2.6/tenants.json");
     let ledger = fs::read_to_string(&tenants).unwrap_or_default();
     assert!(
         ledger.lines().all(|l| l.trim().is_empty()),
@@ -610,7 +610,7 @@ fn re_up_after_plain_down_resyncs_password_to_broker() {
     // Capture password A for sanity-checking the change later.
     let tenants_path = env
         .home_path()
-        .join("state/services/rabbitmq/4.2.9/tenants.json");
+        .join("state/services/rabbitmq/4.2.6/tenants.json");
     let first_ledger = fs::read_to_string(&tenants_path).expect("first tenants.json");
     let first_line = first_ledger.lines().next().expect("first tenant line");
     let pw_a =
@@ -716,7 +716,7 @@ fn up_reprovisions_a_tenant_row_from_the_previous_node() {
 
     let tenants_path = env
         .home_path()
-        .join("state/services/rabbitmq/4.2.9/tenants.json");
+        .join("state/services/rabbitmq/4.2.6/tenants.json");
     let ledger = fs::read_to_string(&tenants_path).expect("tenants.json");
     let mut row: serde_json::Value =
         serde_json::from_str(ledger.lines().next().expect("a tenant line")).unwrap();
@@ -734,7 +734,7 @@ fn up_reprovisions_a_tenant_row_from_the_previous_node() {
     // And take the store with it — a renamed node opens a fresh one.
     let mnesia = env
         .home_path()
-        .join("state/services/rabbitmq/4.2.9/data/mnesia");
+        .join("state/services/rabbitmq/4.2.6/data/mnesia");
     fs::remove_dir_all(&mnesia).expect("wiping the mnesia store");
 
     services_up_or_dump(&env, proj.path(), &[]);
