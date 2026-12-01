@@ -95,6 +95,18 @@ pub struct WatchRegistry {
     /// The notify watcher. `notify::RecommendedWatcher` is `Send` but
     /// its `watch` method is sync; we use a plain `std::sync::Mutex`.
     pub(crate) watcher: StdMutex<Option<notify::RecommendedWatcher>>,
+    ///
+    /// **Never hold this lock across a notify `watch` / `unwatch`.**
+    /// Those calls hand the request to notify's event-loop thread and
+    /// block until it answers, and that same thread runs
+    /// `watcher::start`'s event callback, which takes this lock for
+    /// reading. Holding it for writing across the call while the loop
+    /// sits in the callback deadlocks both threads for good — and the
+    /// autoloader slot the caller holds with them, so every later request
+    /// to the project hangs (re-arming `generated/code` during
+    /// `setup:di:compile`'s burst of events did exactly that). The
+    /// `watcher` mutex is safe to hold across the call, since the
+    /// callback never takes it, and it is what serialises arming.
     pub(crate) path_map: RwLock<PathMap>,
 }
 
@@ -138,12 +150,19 @@ impl WatchRegistry {
     /// lock poisoning as unrecoverable since recovering would mean
     /// running with possibly-torn state.
     pub fn arm_user_code_roots(&self, project: &Path, roots: &[PathBuf]) -> notify::Result<()> {
+        // Lock order: watcher, then (briefly) path map. The watcher guard
+        // serialises every arming call, so the map can't change under us
+        // between the snapshot and the record below; the map lock is never
+        // held across a `watch` — see the `path_map` field.
         let mut watcher_guard = self.watcher.lock().expect("notify watcher poisoned");
-        let mut map = self.path_map.write().expect("path map poisoned");
-        for root in roots {
-            if map.contains_user_code_root(root) {
-                continue;
-            }
+        let new_roots: Vec<&PathBuf> = {
+            let map = self.path_map.read().expect("path map poisoned");
+            roots
+                .iter()
+                .filter(|r| !map.contains_user_code_root(r))
+                .collect()
+        };
+        for root in new_roots {
             // Record every root, even one that doesn't exist yet, so
             // `classify` can match ancestor/descendant events against it
             // (e.g. Magento's `generated/code` before the first compile).
@@ -159,7 +178,10 @@ impl WatchRegistry {
                 }
                 _ => false,
             };
-            map.push_user_code_root(project.to_path_buf(), root.clone(), armed);
+            self.path_map
+                .write()
+                .expect("path map poisoned")
+                .push_user_code_root(project.to_path_buf(), root.clone(), armed);
         }
         Ok(())
     }
@@ -190,12 +212,18 @@ impl WatchRegistry {
     /// Panics if the watcher mutex or the path-map `RwLock` is
     /// poisoned — i.e. a previous holder panicked.
     pub fn arm_project_watches(&self, project: &Path, confd_dirs: &[PathBuf]) -> Vec<PathBuf> {
+        // Watcher first, path map only briefly and never across a
+        // `watch` (see the `path_map` field).
         let mut watcher_guard = self.watcher.lock().expect("notify watcher poisoned");
-        let mut map = self.path_map.write().expect("path map poisoned");
-        if map.contains_project(project) {
+        if self
+            .path_map
+            .read()
+            .expect("path map poisoned")
+            .contains_project(project)
+        {
             return Vec::new();
         }
-        let mut watched: Vec<PathBuf> = Vec::new();
+        let mut confd_watched: Vec<PathBuf> = Vec::new();
         for sub in confd_dirs {
             if !sub.is_dir() {
                 continue;
@@ -206,8 +234,7 @@ impl WatchRegistry {
                 eprintln!("bougie server: failed to watch {}: {e}", sub.display());
                 continue;
             }
-            map.push_confd(sub.clone(), project.to_path_buf());
-            watched.push(sub.clone());
+            confd_watched.push(sub.clone());
         }
         // Parent of composer.json / bougie.toml / composer.lock so
         // editors' write-and-rename doesn't invalidate the watch.
@@ -221,6 +248,11 @@ impl WatchRegistry {
             },
             None => true,
         };
+        let mut map = self.path_map.write().expect("path map poisoned");
+        for sub in &confd_watched {
+            map.push_confd(sub.clone(), project.to_path_buf());
+        }
+        let mut watched = confd_watched;
         if root_watch {
             map.push_version_input(project.to_path_buf());
             watched.push(project.to_path_buf());
@@ -246,35 +278,55 @@ impl WatchRegistry {
     ///
     /// Panics if the watcher mutex or the path-map `RwLock` is poisoned.
     pub fn resync_user_code_arming(&self, project: &Path) -> Vec<PathBuf> {
+        // Watcher first, path map only briefly and never across a
+        // `watch` / `unwatch` (see the `path_map` field).
         let mut watcher_guard = self.watcher.lock().expect("notify watcher poisoned");
-        let mut map = self.path_map.write().expect("path map poisoned");
-        let mut flipped: Vec<PathBuf> = Vec::new();
-        for u in map.user_code.iter_mut().filter(|u| u.project == project) {
-            let exists = u.root.is_dir();
-            if exists && !u.armed {
+        let candidates: Vec<(PathBuf, bool)> = self
+            .path_map
+            .read()
+            .expect("path map poisoned")
+            .user_code
+            .iter()
+            .filter(|u| u.project == project)
+            .map(|u| (u.root.clone(), u.armed))
+            .collect();
+        let mut flipped: Vec<(PathBuf, bool)> = Vec::new();
+        for (root, armed) in candidates {
+            let exists = root.is_dir();
+            if exists && !armed {
                 if let Some(watcher) = watcher_guard.as_mut()
-                    && let Err(e) = watcher.watch(&u.root, RecursiveMode::Recursive)
+                    && let Err(e) = watcher.watch(&root, RecursiveMode::Recursive)
                 {
                     eprintln!(
                         "bougie server: failed to (re)arm watch on {}: {e}",
-                        u.root.display()
+                        root.display()
                     );
                     continue;
                 }
-                u.armed = true;
-                flipped.push(u.root.clone());
-            } else if !exists && u.armed {
+                flipped.push((root, true));
+            } else if !exists && armed {
                 // The tree was removed out-of-band. The OS watch may
                 // already be gone (inotify drops it on delete); unwatch
                 // is best-effort so a recreate re-arms cleanly.
                 if let Some(watcher) = watcher_guard.as_mut() {
-                    let _ = watcher.unwatch(&u.root);
+                    let _ = watcher.unwatch(&root);
                 }
-                u.armed = false;
-                flipped.push(u.root.clone());
+                flipped.push((root, false));
             }
         }
-        flipped
+        if !flipped.is_empty() {
+            let mut map = self.path_map.write().expect("path map poisoned");
+            for (root, now_armed) in &flipped {
+                for u in map
+                    .user_code
+                    .iter_mut()
+                    .filter(|u| u.project == project && u.root == *root)
+                {
+                    u.armed = *now_armed;
+                }
+            }
+        }
+        flipped.into_iter().map(|(root, _)| root).collect()
     }
 
     /// Snapshot view for the dispatch loop's `classify`. Returns a
@@ -323,6 +375,119 @@ mod tests {
         assert!(!map.confd.iter().any(|(p, _)| p == &missing));
         assert!(map.version_input.contains(&project));
         assert!(map.contains_project(&project));
+    }
+
+    /// Drive a real notify watcher whose callback reads the path map the
+    /// way `watcher::start`'s does, park the event-loop thread inside
+    /// that callback, then run `arm` on another thread. notify's
+    /// `watch`/`unwatch` block until the event-loop thread acknowledges
+    /// them, so an `arm` that holds the path-map write lock across the
+    /// call deadlocks: the loop waits for the read lock, the arm waits
+    /// for the loop. That wedged `bougie server` for good whenever
+    /// `setup:di:compile` recreated `generated/code` during a burst of
+    /// events — every later request queued behind the project's
+    /// autoloader slot. Returns `arm`'s result, or panics after 10s.
+    fn arm_while_callback_is_running<T, F>(arm: F) -> T
+    where
+        T: Send + 'static,
+        F: FnOnce(&WatchRegistry, &Path) -> T + Send + 'static,
+    {
+        use std::sync::{Arc, mpsc};
+        use std::time::Duration;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().canonicalize().unwrap().join("myapp");
+        let src = project.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+
+        let reg = Arc::new(WatchRegistry::new());
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let reg_for_cb = Arc::clone(&reg);
+        let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if res.is_err() {
+                return;
+            }
+            let _ = entered_tx.send(());
+            // Stay inside the callback long enough for `arm` to start,
+            // then read the map like the production callback does.
+            std::thread::sleep(Duration::from_millis(300));
+            drop(reg_for_cb.path_map());
+        })
+        .unwrap();
+        reg.install_watcher(watcher);
+        reg.arm_user_code_roots(&project, std::slice::from_ref(&src))
+            .unwrap();
+
+        std::fs::write(src.join("A.php"), "<?php\n").unwrap();
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("notify callback never ran");
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let reg_for_arm = Arc::clone(&reg);
+        let project_for_arm = project.clone();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(arm(&reg_for_arm, &project_for_arm));
+        });
+        let out = done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("arming deadlocked against the notify event-loop thread");
+        drop(tmp);
+        out
+    }
+
+    #[test]
+    fn resync_rearm_does_not_deadlock_with_event_callback() {
+        let flipped = arm_while_callback_is_running(|reg, project| {
+            let root = project.join("generated/code");
+            reg.arm_user_code_roots(project, std::slice::from_ref(&root))
+                .unwrap();
+            assert!(
+                !reg.path_map()
+                    .user_code
+                    .iter()
+                    .any(|u| u.root == root && u.armed)
+            );
+            std::fs::create_dir_all(&root).unwrap();
+            let flipped = reg.resync_user_code_arming(project);
+            (flipped, root)
+        });
+        assert_eq!(flipped.0, vec![flipped.1]);
+    }
+
+    #[test]
+    fn resync_unarm_does_not_deadlock_with_event_callback() {
+        let flipped = arm_while_callback_is_running(|reg, project| {
+            std::fs::remove_dir_all(project.join("src")).unwrap();
+            reg.resync_user_code_arming(project)
+        });
+        assert_eq!(flipped.len(), 1);
+    }
+
+    #[test]
+    fn arm_user_code_roots_does_not_deadlock_with_event_callback() {
+        arm_while_callback_is_running(|reg, project| {
+            let lib = project.join("lib");
+            std::fs::create_dir_all(&lib).unwrap();
+            reg.arm_user_code_roots(project, std::slice::from_ref(&lib))
+                .unwrap();
+            assert!(
+                reg.path_map()
+                    .user_code
+                    .iter()
+                    .any(|u| u.root == lib && u.armed)
+            );
+        });
+    }
+
+    #[test]
+    fn arm_project_watches_does_not_deadlock_with_event_callback() {
+        let watched = arm_while_callback_is_running(|reg, project| {
+            let confd = project.join("vendor/bougie/conf.d");
+            std::fs::create_dir_all(&confd).unwrap();
+            reg.arm_project_watches(project, &[confd])
+        });
+        assert_eq!(watched.len(), 2);
     }
 
     #[test]
