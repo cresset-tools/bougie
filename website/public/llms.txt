@@ -418,8 +418,8 @@ that never ran the service gets the catalog default.
 - `bougie service restart [NAMES...]`
 - `bougie service upgrade NAME [--to VERSION]` — move this project to a newer
   release line of a service and take its data along (only `opensearch` so far,
-  e.g. 2.19 → 3; one major at a time). `--to` defaults to the newest version
-  bougie ships. The old data is copied, not moved, so pinning the old line
+  e.g. 2.19 → 3; one major at a time). `--to` takes a version or constraint
+  and defaults to the newest version bougie ships. The old data is copied, not moved, so pinning the old line
   again rolls back. Patch bumps on the same line need no upgrade — `up`
   carries the data over by itself.
 - `bougie service status [NAME]`
