@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.58.2](https://github.com/cresset-tools/bougie/compare/bougie-v0.58.1...bougie-v0.58.2) (2026-12-01)
+
+
+### Bug Fixes
+
+* **bougie:** keep forwarding php-fpm output past a line cut mid-character ([3629500](https://github.com/cresset-tools/bougie/commit/362950019991533c2f65e7645e0053d41c3134bf))
+* **bougie:** stop the dev server deadlocking when generated/code is re-armed ([53fc85a](https://github.com/cresset-tools/bougie/commit/53fc85a200c0fce45fb9d8f0af341bd2460ff430))
+
+## [0.58.1](https://github.com/cresset-tools/bougie/compare/bougie-v0.58.0...bougie-v0.58.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **bougie:** default rabbitmq to 4.2.9, the version the index publishes ([9ffed36](https://github.com/cresset-tools/bougie/commit/9ffed3628dfd7d6248280a0e06ba26a2138553b6))
+
 ## [0.58.0](https://github.com/cresset-tools/bougie/compare/bougie-v0.57.2...bougie-v0.58.0) (2026-12-01)
 
 
