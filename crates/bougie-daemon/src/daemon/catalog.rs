@@ -309,9 +309,13 @@ pub const CATALOG: &[CatalogEntry] = &[
     },
     CatalogEntry {
         name: "rabbitmq",
-        version: "4.2.6",
-        versions: &["4.2.6"],
-        tarball: "rabbitmq-4.2.6",
+        // 4.2.6 stays selectable for projects that pin it: the index
+        // serves it again as a frozen entry (php-runtime frozen/
+        // rabbitmq.json). An instance created at 4.2.6 moves to 4.2.9 on
+        // its own — same 4.2 release line, see `newest_on_line`.
+        version: "4.2.9",
+        versions: &["4.2.9", "4.2.6"],
+        tarball: "rabbitmq-4.2.9",
         binary: "sbin/rabbitmq-server",
         binding: Binding::Tcp { port: 5672 },
         tenancy: Tenancy::Rabbitmq,
@@ -402,9 +406,13 @@ pub const CATALOG: &[CatalogEntry] = &[
     },
     CatalogEntry {
         name: "erlang",
-        version: "27.3.4.11",
-        versions: &["27.3.4.11"],
-        tarball: "erlang-27.3.4.11",
+        // Tracks the erlang rabbitmq 4.2.9's manifest pins under
+        // `requires_tools[]` (the manifest is authoritative for the
+        // install; this pin only feeds the drift audit). 27.3.4.11 is
+        // what rabbitmq 4.2.6 pins.
+        version: "27.3.4.20",
+        versions: &["27.3.4.20", "27.3.4.11"],
+        tarball: "erlang-27.3.4.20",
         binary: "bin/erl",
         binding: Binding::None,
         tenancy: Tenancy::None,
