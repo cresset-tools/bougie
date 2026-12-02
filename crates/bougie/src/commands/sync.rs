@@ -1214,6 +1214,8 @@ fn ensure_synced_managed(
             Ok::<_, eyre::Report>(ExpectedArtifact {
                 manifest_sha256: &digest.manifest_sha256,
                 blob_sha256: &digest.blob_sha256,
+                manifest_path: digest.manifest.as_deref(),
+                snapshot: &lock.snapshot,
             })
         })
         .transpose()?;
@@ -1549,6 +1551,8 @@ fn install_locked_extensions(
             ExpectedArtifact {
                 manifest_sha256: &digest.manifest_sha256,
                 blob_sha256: &digest.blob_sha256,
+                manifest_path: digest.manifest.as_deref(),
+                snapshot: &lock.snapshot,
             },
             &bar,
         )?;

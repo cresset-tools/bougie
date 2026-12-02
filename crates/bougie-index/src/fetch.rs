@@ -215,6 +215,42 @@ pub fn fetch_section(
     parse_section(&body, "parsing fetched section")
 }
 
+/// Fetch a section from an earlier publish's snapshot,
+/// `versions/<publish_version>/...`, without a pinned sha256.
+///
+/// Only the signed root of the *current* publish is served, so an older
+/// snapshot's section hashes cannot be checked against a signature. This
+/// is for locked installs, which use the section only to find the path of
+/// a manifest whose sha256 the lock pins; the manifest is verified
+/// against that digest, and it pins every blob. Not cached: it is the
+/// fallback after the live index and the lock's recorded path.
+pub fn fetch_snapshot_section(
+    client: &reqwest::blocking::Client,
+    host_base_url: &str,
+    publish_version: &str,
+    target: &str,
+    section_name: &str,
+) -> Result<Section> {
+    let url = format!(
+        "{}/versions/{}/targets/{}/sections/{}.json",
+        host_base_url.trim_end_matches('/'),
+        publish_version,
+        target,
+        section_name
+    );
+    let resp = client
+        .get(&url)
+        .send()
+        .map_err(|e| net_io(format!("fetching {url}"), &e))?;
+    if !resp.status().is_success() {
+        return Err(net_http(format!("GET {url}"), resp.status()).into());
+    }
+    let body = resp
+        .bytes()
+        .map_err(|e| net_io(format!("reading body of {url}"), &e))?;
+    parse_section(&body, "parsing snapshot section")
+}
+
 /// Fetch a manifest body, cached by sha256.
 ///
 /// `manifest_path` is the server-absolute path the section row carries
