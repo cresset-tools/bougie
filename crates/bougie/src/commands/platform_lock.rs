@@ -104,6 +104,7 @@ fn digest_of(
     ArtifactDigest {
         manifest_sha256: manifest_ref.sha256.clone(),
         blob_sha256: manifest.blob.sha256.clone(),
+        manifest: Some(manifest_ref.path.clone()),
     }
 }
 
@@ -637,7 +638,10 @@ fn same_pins(a: &ToolchainLock, b: &ToolchainLock) -> bool {
 /// Fold an existing lock into a freshly resolved one. When the pins did
 /// not move, keep the old snapshot and every other target's digests, so
 /// re-locking on one OS does not discard what another OS recorded.
-/// Digests are tied to versions, not snapshots, so they stay valid. When
+/// The kept digests can come from an older publish than `snapshot` names
+/// (a tag republished with new bytes gets new digests here but not on the
+/// other targets); each digest's own `manifest` path is what a locked
+/// install fetches, so the mix stays installable. When
 /// the pins moved, the other targets' digests are stale and are dropped;
 /// [`describe_changes`] reports them.
 pub(crate) fn merge_previous(lock: &mut ToolchainLock, previous: &ToolchainLock) {
@@ -887,6 +891,7 @@ mod tests {
         ArtifactDigest {
             manifest_sha256: seed.to_string().repeat(64),
             blob_sha256: seed.to_string().repeat(64),
+            manifest: None,
         }
     }
 

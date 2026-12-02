@@ -148,7 +148,9 @@ Top-level subcommands (from `bougie-cli`):
   changed. Never bumps versions, never installs (use `bougie composer
   update` to pull newer). Content-hash match → offline no-op.
   `--with-platform` also writes the toolchain lock `bougie.lock` (PHP,
-  extensions, services; per-target digests) and prints what moved. Re-locking
+  extensions, services; per-target digests and manifest paths) and prints
+  what moved. Locked installs fetch the recorded manifest by path and
+  digest, never re-resolve the tag, so a republished tag cannot break them. Re-locking
   keeps each pin that still satisfies its constraint (uv semantics);
   `--upgrade`/`-U` re-resolves all of them, `--upgrade-package`/`-P NAME`
   (`php`, an extension, a service) just one. When no pin moved, other targets'

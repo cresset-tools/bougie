@@ -42,6 +42,20 @@ pub struct InstalledPhp {
 pub struct ExpectedArtifact<'a> {
     pub manifest_sha256: &'a str,
     pub blob_sha256: &'a str,
+    /// The manifest path the lock recorded, if any.
+    pub manifest_path: Option<&'a str>,
+    /// The lock's `snapshot`.
+    pub snapshot: &'a str,
+}
+
+impl ExpectedArtifact<'_> {
+    fn locked(&self) -> bougie_backend::LockedArtifact<'_> {
+        bougie_backend::LockedArtifact {
+            manifest_sha256: self.manifest_sha256,
+            manifest_path: self.manifest_path,
+            snapshot: self.snapshot,
+        }
+    }
 }
 
 fn verify_locked_recipe(
@@ -154,7 +168,12 @@ pub fn install_php_with_backend_verified(
     // Lock the global store before mutating anything.
     let _guard = ExclusiveGuard::acquire(&paths.global_lock(), LOCK_TIMEOUT)?;
 
-    let recipe = backend.resolve_php(&spec, flavor, opts)?;
+    // A locked install fetches the exact build the lock pins, which may no
+    // longer be what the live index resolves the version to.
+    let recipe = match expected {
+        Some(expected) => backend.resolve_php_locked(&spec, flavor, &expected.locked())?,
+        None => backend.resolve_php(&spec, flavor, opts)?,
+    };
     verify_locked_recipe(
         &recipe.blob.url,
         recipe.manifest_sha256.as_deref(),
@@ -444,7 +463,12 @@ fn install_extension_resolved(
     expected: Option<ExpectedArtifact<'_>>,
     bar: &DownloadBar,
 ) -> Result<InstalledExt> {
-    let recipe = backend.resolve_extension(name, php_minor, flavor, version_pin, opts)?;
+    let recipe = match (expected, version_pin) {
+        (Some(expected), Some(pin)) => {
+            backend.resolve_extension_locked(name, php_minor, flavor, pin, &expected.locked())?
+        }
+        _ => backend.resolve_extension(name, php_minor, flavor, version_pin, opts)?,
+    };
     verify_locked_recipe(
         &recipe.blob.url,
         recipe.manifest_sha256.as_deref(),
