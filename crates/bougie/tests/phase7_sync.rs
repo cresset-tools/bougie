@@ -1300,9 +1300,21 @@ fn write_lock_on_build_a(project: &std::path::Path, fx: &Republished, with_path:
 }
 
 fn sync_locked_on_build_a(with_path: bool) {
+    sync_locked_on_build_a_over(with_path, false);
+}
+
+/// `b_in_old_layout`: build B is already installed at
+/// `installs/8.3.12-nts`, where a bougie from before per-build install
+/// directories put every build of the version.
+fn sync_locked_on_build_a_over(with_path: bool, b_in_old_layout: bool) {
     let runtime = rt();
     let fx = runtime.block_on(build_republished_fixture());
     let env = TestEnv::new();
+    let old_layout = env.home_path().join("installs/8.3.12-nts");
+    if b_in_old_layout {
+        std::fs::create_dir_all(old_layout.join("bin")).unwrap();
+        std::fs::write(old_layout.join("bin/php"), "#!/bin/sh\necho build-b\n").unwrap();
+    }
     let trust = write_trust_root(&env, &fx.pub_pem);
     let proj = tempfile::TempDir::new().unwrap();
     std::fs::write(
@@ -1336,10 +1348,34 @@ fn sync_locked_on_build_a(with_path: bool) {
         !fetched.contains(&format!("/blobs/{}", fx.b_blob_sha)),
         "never fetches the republished build: {fetched:?}"
     );
-    let php = env.home_path().join("installs/8.3.12-nts/bin/php");
+    let build_dir = format!("8.3.12-nts-{}", &fx.a_blob_sha[..8]);
+    let php = env
+        .home_path()
+        .join("installs")
+        .join(&build_dir)
+        .join("bin/php");
     let installed =
         std::fs::read_to_string(&php).unwrap_or_else(|e| panic!("reading {}: {e}", php.display()));
     assert!(installed.contains("build-a"), "{installed}");
+    let marker =
+        std::fs::read_to_string(proj.path().join("vendor/bougie/state/resolved-install")).unwrap();
+    assert_eq!(
+        marker.trim(),
+        build_dir,
+        "the project runs the locked build"
+    );
+    if b_in_old_layout {
+        let other = std::fs::read_to_string(old_layout.join("bin/php")).unwrap();
+        assert!(
+            other.contains("build-b"),
+            "the other build is left alone: {other}"
+        );
+    }
+}
+
+#[test]
+fn locked_sync_installs_its_build_beside_another_build_of_the_version() {
+    sync_locked_on_build_a_over(true, true);
 }
 
 #[test]

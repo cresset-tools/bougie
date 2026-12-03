@@ -354,7 +354,7 @@ fn is_environment_present(project_root: &Path) -> Result<bool> {
     let Ok((version, flavor)) = read_project_resolved(project_root) else {
         return Ok(false);
     };
-    let install = paths.installs().join(format!("{version}-{flavor}"));
+    let install = bougie_fs::store::project_install_dir(&paths, project_root, &version, &flavor);
     #[cfg(unix)]
     let php_bin = install.join("bin").join("php");
     #[cfg(not(unix))]

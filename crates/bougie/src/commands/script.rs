@@ -282,9 +282,7 @@ fn resolve_php_bin(paths: &Paths, slot: &Path) -> Result<PathBuf> {
             slot.display()
         )
     })?;
-    let bin = paths
-        .installs()
-        .join(format!("{version}-{flavor}"))
+    let bin = bougie_fs::store::project_install_dir(paths, slot, &version, &flavor)
         .join("bin")
         .join(php_exe_name());
     Ok(bin)

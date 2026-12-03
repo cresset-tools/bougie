@@ -1,6 +1,6 @@
 use bougie_cli::OutputFormat;
 use bougie_errors::BougieError;
-use bougie_fs::store::{install_dir, list_installed};
+use bougie_fs::store::{find_install, install_dir, list_installed};
 use bougie_output::output::{Render, emit};
 use bougie_paths::Paths;
 use bougie_version::request::{Flavor, Request, VersionLike, parse_request};
@@ -61,8 +61,8 @@ fn find_for_request(paths: &Paths, request: &Request) -> Result<PathBuf> {
     };
     let flavor = in_request_flavor.unwrap_or(Flavor::Nts);
     let dir = install_dir(paths, pv, flavor);
-    if dir.exists() {
-        return Ok(dir.join("bin").join("php"));
+    if let Some(found) = find_install(paths, &pv.to_string(), flavor.as_str()) {
+        return Ok(found.join("bin").join("php"));
     }
     // Fall back to a discovered system PHP at the exact version + flavor.
     if let Some(path) = system_phps()
@@ -116,7 +116,9 @@ fn find_first_installed(paths: &Paths) -> Result<PathBuf> {
             patch: Some(v.patch),
         };
         let f = parse_flavor(&flavor).unwrap_or(Flavor::Nts);
-        return Ok(install_dir(paths, pv.pad(), f).join("bin").join("php"));
+        let dir = find_install(paths, &v.to_string(), &flavor)
+            .unwrap_or_else(|| install_dir(paths, pv.pad(), f));
+        return Ok(dir.join("bin").join("php"));
     }
     // No managed install — fall back to the highest discovered system PHP.
     if let Some(path) = system_phps()

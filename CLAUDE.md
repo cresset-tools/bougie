@@ -150,7 +150,12 @@ Top-level subcommands (from `bougie-cli`):
   `--with-platform` also writes the toolchain lock `bougie.lock` (PHP,
   extensions, services; per-target digests and manifest paths) and prints
   what moved. Locked installs fetch the recorded manifest by path and
-  digest, never re-resolve the tag, so a republished tag cannot break them. Re-locking
+  digest, never re-resolve the tag, so a republished tag cannot break them. Each
+  build installs to its own `installs/<version>-<flavor>-<sha8>/` (blob
+  sha256 prefix); `vendor/bougie/state/resolved-install` names the one a
+  project runs, so projects locked to different builds of one version
+  coexist. Unlocked installs reuse any installed build of the version,
+  including an old-layout `installs/<version>-<flavor>/`. Re-locking
   keeps each pin that still satisfies its constraint (uv semantics);
   `--upgrade`/`-U` re-resolves all of them, `--upgrade-package`/`-P NAME`
   (`php`, an extension, a service) just one. When no pin moved, other targets'

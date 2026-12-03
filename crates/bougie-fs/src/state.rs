@@ -11,16 +11,45 @@ use std::path::{Path, PathBuf};
 
 /// Atomically write the per-project resolved-version marker to
 /// `<project>/vendor/bougie/state/resolved`. Format: `"<version>-<flavor>"`.
+///
+/// `install` is the managed interpreter directory sync selected. Its name
+/// goes in `resolved-install`, beside `resolved` rather than in it so a
+/// bougie that predates per-build install directories still parses
+/// `resolved`. `None` (a system PHP) removes the file. Readers trust
+/// `resolved-install` only when it names the version and flavor in
+/// `resolved`, so a stale one left by an older bougie's sync is ignored.
 pub fn write_project_resolved(
     project_root: &Path,
     version: Version,
     flavor: Flavor,
+    install: Option<&Path>,
 ) -> Result<PathBuf> {
     let dir = project::state_dir(project_root);
     fs::create_dir_all(&dir).wrap_err_with(|| format!("creating {}", dir.display()))?;
+    let install_marker = dir.join("resolved-install");
+    match install.and_then(Path::file_name).and_then(|n| n.to_str()) {
+        Some(name) => crate::atomic::write(&install_marker, format!("{name}\n"))?,
+        None => match fs::remove_file(&install_marker) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).wrap_err_with(|| format!("removing {}", install_marker.display()));
+            }
+        },
+    }
     let dest = dir.join("resolved");
     crate::atomic::write(&dest, format!("{version}-{flavor}\n"))?;
     Ok(dest)
+}
+
+/// The `installs/` directory name in `resolved-install`, if any. See
+/// [`write_project_resolved`]; use `store::project_install_dir` rather
+/// than this directly.
+pub fn read_project_resolved_install(project_root: &Path) -> Option<String> {
+    let body =
+        fs::read_to_string(project::state_dir(project_root).join("resolved-install")).ok()?;
+    let name = body.trim();
+    (!name.is_empty() && !name.contains(['/', '\\']) && name != "..").then(|| name.to_owned())
 }
 
 /// Read the resolved-version marker. Returns `(version, flavor)` strings
@@ -153,7 +182,8 @@ mod tests {
     #[test]
     fn round_trip_resolved() {
         let proj = TempDir::new().unwrap();
-        let p = write_project_resolved(proj.path(), Version::new(8, 3, 12), Flavor::Nts).unwrap();
+        let p =
+            write_project_resolved(proj.path(), Version::new(8, 3, 12), Flavor::Nts, None).unwrap();
         assert!(p.exists());
         let (v, f) = read_project_resolved(proj.path()).unwrap();
         assert_eq!(v, "8.3.12");
@@ -163,7 +193,8 @@ mod tests {
     #[test]
     fn resolved_handles_multipart_flavor() {
         let proj = TempDir::new().unwrap();
-        write_project_resolved(proj.path(), Version::new(8, 3, 12), Flavor::ZtsDebug).unwrap();
+        write_project_resolved(proj.path(), Version::new(8, 3, 12), Flavor::ZtsDebug, None)
+            .unwrap();
         let (v, f) = read_project_resolved(proj.path()).unwrap();
         assert_eq!(v, "8.3.12");
         assert_eq!(f, "zts-debug");

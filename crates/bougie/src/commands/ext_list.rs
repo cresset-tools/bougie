@@ -512,9 +512,7 @@ fn list_installed(
     // Bundled: shipped with the PHP install. Only present once synced.
     if let Some((version, flavor)) = resolved {
         let paths = Paths::from_env()?;
-        let ext_root = paths
-            .installs()
-            .join(format!("{version}-{flavor}"))
+        let ext_root = bougie_fs::store::project_install_dir(&paths, project_root, version, flavor)
             .join("lib")
             .join("extensions");
         for api_dir in dir_entries(&ext_root) {

@@ -23,7 +23,7 @@ const PATH_SEP: &str = ";";
 pub fn resolve_php_bin(project_root: &Path) -> Option<PathBuf> {
     let paths = Paths::from_env().ok()?;
     let (version, flavor) = read_project_resolved(project_root).ok()?;
-    let install = paths.installs().join(format!("{version}-{flavor}"));
+    let install = bougie_fs::store::project_install_dir(&paths, project_root, &version, &flavor);
     #[cfg(unix)]
     let php_bin = install.join("bin").join("php");
     #[cfg(not(unix))]
