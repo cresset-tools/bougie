@@ -10,7 +10,6 @@ authors.workspace = true
 
 [dependencies]
 bougie-errors = { workspace = true }
-bougie-fs = { workspace = true }
 bougie-fetch = { workspace = true }
 bougie-index = { workspace = true }
 bougie-paths = { workspace = true }
