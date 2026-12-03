@@ -1091,7 +1091,7 @@ fn ensure_synced_system(
     reconcile_system_conf_d(project_root, system_minor)?;
 
     let resolved_path =
-        write_project_resolved(project_root, system_php.version, system_php.flavor)?;
+        write_project_resolved(project_root, system_php.version, system_php.flavor, None)?;
     write_project_resolved_php_path(project_root, &system_php.path)?;
 
     let shims_dir = write_shims(project_root)?;
@@ -1289,7 +1289,12 @@ fn ensure_synced_managed(
         }
     }
 
-    let resolved_path = write_project_resolved(project_root, installed.version, installed.flavor)?;
+    let resolved_path = write_project_resolved(
+        project_root,
+        installed.version,
+        installed.flavor,
+        Some(&installed.install_path),
+    )?;
 
     let mut opt_out = baseline_opt_outs(project);
     if toolchain_lock.is_some() {

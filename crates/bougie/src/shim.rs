@@ -249,7 +249,7 @@ pub fn exec(role: Role) -> Result<ExitCode> {
     })?;
 
     let paths = Paths::from_env()?;
-    let install = paths.installs().join(format!("{version}-{flavor}"));
+    let install = bougie_fs::store::project_install_dir(&paths, &project_root, &version, &flavor);
     // Honor an active xdebug session signalled by the parent's
     // XDEBUG_SESSION env var: include the project's debug overlay
     // dir in PHP_INI_SCAN_DIR so xdebug.so loads for this exec.

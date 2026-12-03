@@ -81,6 +81,10 @@ pub struct ProjectPhp {
     /// satisfies the tool's `require.php`, the tool runs the very
     /// interpreter the project runs.
     pub resolved: Option<(String, String)>,
+    /// The project's root, from which [`Self::resolved`] was read. Its
+    /// `resolved-install` marker picks the build of that version the
+    /// project runs.
+    pub root: Option<std::path::PathBuf>,
     /// The project's PHP constraint (composer.json `require.php`,
     /// `bougie.toml [php]version`, or inferred), pre-parsed for
     /// matching.
@@ -160,28 +164,23 @@ fn best_installed_nts(
     preds: &[&composer_semver::Constraint],
 ) -> Result<Option<PhpChoice>> {
     let on_disk =
-        store::list_installed(paths).map_err(|e| eyre::eyre!("listing installed PHPs: {e}"))?;
+        store::list_installs(paths).map_err(|e| eyre::eyre!("listing installed PHPs: {e}"))?;
+    // `list_installs` puts the preferred build of each version first, and
+    // `max_by` keeps the last of equal maxima, so iterate it reversed.
     let best = on_disk
         .into_iter()
-        .filter(|(_, flavor)| flavor == "nts")
-        .filter_map(|(v, f)| v.parse::<Version>().ok().map(|p| (p, f)))
+        .rev()
+        .filter(|e| e.flavor == "nts")
+        .filter_map(|e| e.version.parse::<Version>().ok().map(|p| (p, e)))
         .filter(|(v, _)| {
             composer_semver::Version::parse(&v.to_string())
                 .is_ok_and(|lifted| preds.iter().all(|p| p.matches(&lifted)))
         })
         .max_by(|a, b| a.0.cmp(&b.0));
-    Ok(best.map(|(version, flavor)| {
-        let version_str = version.to_string();
-        let bin = paths
-            .installs()
-            .join(format!("{version_str}-{flavor}"))
-            .join("bin")
-            .join("php");
-        PhpChoice {
-            version: version_str,
-            flavor,
-            bin,
-        }
+    Ok(best.map(|(version, entry)| PhpChoice {
+        version: version.to_string(),
+        flavor: entry.flavor,
+        bin: entry.dir.join("bin").join("php"),
     }))
 }
 
@@ -238,11 +237,11 @@ pub fn select_php(
         if let Some((version, flavor)) = &p.resolved
             && tool_accepts(tool_parsed.as_ref(), version)
         {
-            let bin = paths
-                .installs()
-                .join(format!("{version}-{flavor}"))
-                .join("bin")
-                .join("php");
+            let install = match &p.root {
+                Some(root) => store::project_install_dir(paths, root, version, flavor),
+                None => paths.installs().join(format!("{version}-{flavor}")),
+            };
+            let bin = install.join("bin").join("php");
             if bin.is_file() {
                 return Ok((
                     PhpChoice {
@@ -308,7 +307,7 @@ pub fn select_php(
 /// `--php <ver>` argument or `None` for the default.
 pub fn pick_php(paths: &Paths, spec: Option<&str>, installer: &PhpInstaller) -> Result<PhpChoice> {
     let on_disk =
-        store::list_installed(paths).map_err(|e| eyre::eyre!("listing installed PHPs: {e}"))?;
+        store::list_installs(paths).map_err(|e| eyre::eyre!("listing installed PHPs: {e}"))?;
 
     let parsed_spec = match spec {
         Some(s) => Some(parse_request(s).wrap_err_with(|| format!("parsing --php value `{s}`"))?),
@@ -325,24 +324,20 @@ pub fn pick_php(paths: &Paths, spec: Option<&str>, installer: &PhpInstaller) -> 
         None => ("nts".into(), None),
     };
 
-    let mut candidates: Vec<(Version, String)> = on_disk
+    // Reversed for the same reason as in `best_installed_nts`.
+    let best = on_disk
         .into_iter()
-        .filter(|(_, flavor)| flavor == &target_flavor)
-        .filter_map(|(v, f)| v.parse::<Version>().ok().map(|parsed| (parsed, f)))
+        .rev()
+        .filter(|e| e.flavor == target_flavor)
+        .filter_map(|e| e.version.parse::<Version>().ok().map(|parsed| (parsed, e)))
         .filter(|(v, _)| version_filter.is_none_or(|spec| version_satisfies(v, spec)))
-        .collect();
+        .max_by(|a, b| a.0.cmp(&b.0));
 
-    if let Some((version, flavor)) = candidates.drain(..).max_by(|a, b| a.0.cmp(&b.0)) {
-        let version_str = version.to_string();
-        let bin = paths
-            .installs()
-            .join(format!("{version_str}-{flavor}"))
-            .join("bin")
-            .join("php");
+    if let Some((version, entry)) = best {
         return Ok(PhpChoice {
-            version: version_str,
-            flavor,
-            bin,
+            version: version.to_string(),
+            flavor: entry.flavor,
+            bin: entry.dir.join("bin").join("php"),
         });
     }
 
@@ -498,6 +493,7 @@ mod tests {
     fn project_php(resolved: Option<(&str, &str)>, constraint: Option<&str>) -> ProjectPhp {
         ProjectPhp {
             resolved: resolved.map(|(v, f)| (v.to_string(), f.to_string())),
+            root: None,
             constraint: constraint.map(|c| composer_semver::Constraint::parse(c).unwrap()),
             constraint_raw: constraint.map(str::to_string),
             source: "./composer.json".into(),

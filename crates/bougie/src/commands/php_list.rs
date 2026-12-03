@@ -1,6 +1,6 @@
 use bougie_cli::OutputFormat;
 use bougie_errors::BougieError;
-use bougie_fs::store::{install_dir, list_installed};
+use bougie_fs::store::list_installs;
 use bougie_index::{
     build_verifier,
     fetch::{fetch_root, fetch_section},
@@ -111,11 +111,13 @@ pub fn run(format: OutputFormat, opts: Options<'_>) -> Result<ExitCode> {
     let mut rows: Vec<Row> = Vec::new();
 
     if !opts.only_available {
-        for (version_str, flavor_str) in list_installed(&paths)? {
-            let Ok(version) = version_str.parse::<Version>() else {
+        // One row per build directory: a version installed for two
+        // locks shows twice, told apart by its path.
+        for entry in list_installs(&paths)? {
+            let Ok(version) = entry.version.parse::<Version>() else {
                 continue;
             };
-            let Some(flavor) = parse_flavor(&flavor_str) else {
+            let Some(flavor) = parse_flavor(&entry.flavor) else {
                 continue;
             };
             rows.push(Row {
@@ -123,7 +125,7 @@ pub fn run(format: OutputFormat, opts: Options<'_>) -> Result<ExitCode> {
                 flavor: flavor.to_string(),
                 target: host_str.clone(),
                 status: "installed",
-                path: Some(install_dir(&paths, version, flavor)),
+                path: Some(entry.dir),
                 url: None,
             });
         }

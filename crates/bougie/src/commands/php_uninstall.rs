@@ -1,6 +1,6 @@
 use bougie_cli::OutputFormat;
 use bougie_errors::BougieError;
-use bougie_fs::store::install_dir;
+use bougie_fs::store::{install_dir, list_installs};
 use bougie_output::output::{Render, emit};
 use bougie_paths::Paths;
 use bougie_version::request::{Flavor, Request, VersionLike, parse_request};
@@ -40,15 +40,7 @@ pub fn run(
     let mut targets = Vec::with_capacity(request_strs.len());
     for s in request_strs {
         let request = parse_request(s)?;
-        let dest = locate_install(&paths, &request, flavor_arg)?;
-        if !dest.exists() {
-            return Err(BougieError::Resolution {
-                kind: "uninstall".into(),
-                detail: format!("no install directory at {}", dest.display()),
-            }
-            .into());
-        }
-        targets.push(dest);
+        targets.extend(locate_installs(&paths, &request, flavor_arg)?);
     }
 
     let mut removed = Vec::with_capacity(targets.len());
@@ -68,7 +60,13 @@ pub fn run(
     Ok(ExitCode::SUCCESS)
 }
 
-fn locate_install(paths: &Paths, request: &Request, flavor_arg: Option<&str>) -> Result<PathBuf> {
+/// Every directory the request names: a path names one; a version names
+/// all of its installed builds.
+fn locate_installs(
+    paths: &Paths,
+    request: &Request,
+    flavor_arg: Option<&str>,
+) -> Result<Vec<PathBuf>> {
     if let Request::Path(p) = request {
         let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
         if !canon.starts_with(paths.installs()) {
@@ -78,7 +76,10 @@ fn locate_install(paths: &Paths, request: &Request, flavor_arg: Option<&str>) ->
                 paths.installs().display()
             ));
         }
-        return Ok(canon);
+        if !canon.exists() {
+            return Err(no_install(&canon));
+        }
+        return Ok(vec![canon]);
     }
     let (version_pv, in_request_flavor) = match request {
         Request::VersionLike { spec, flavor } => match spec {
@@ -103,7 +104,25 @@ fn locate_install(paths: &Paths, request: &Request, flavor_arg: Option<&str>) ->
         }
     };
     let flavor = resolve_flavor(in_request_flavor, flavor_arg)?;
-    Ok(install_dir(paths, version_pv, flavor))
+    let version = version_pv.to_string();
+    let dirs: Vec<PathBuf> = list_installs(paths)
+        .map_err(|e| eyre!("listing {}: {e}", paths.installs().display()))?
+        .into_iter()
+        .filter(|e| e.version == version && e.flavor == flavor.as_str())
+        .map(|e| e.dir)
+        .collect();
+    if dirs.is_empty() {
+        return Err(no_install(&install_dir(paths, version_pv, flavor)));
+    }
+    Ok(dirs)
+}
+
+fn no_install(dir: &std::path::Path) -> eyre::Report {
+    BougieError::Resolution {
+        kind: "uninstall".into(),
+        detail: format!("no install directory at {}", dir.display()),
+    }
+    .into()
 }
 
 fn resolve_flavor(in_request: Option<Flavor>, flag: Option<&str>) -> Result<Flavor> {

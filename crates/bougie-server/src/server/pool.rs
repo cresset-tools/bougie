@@ -85,6 +85,9 @@ pub struct PoolKey {
     pub project: PathBuf,
     pub version: String,
     pub flavor: String,
+    /// The interpreter directory, which names the build: a project synced
+    /// onto another build of the same version needs a fresh pool.
+    pub install: PathBuf,
     pub variant: String,
 }
 
@@ -100,11 +103,12 @@ pub struct PoolStatusRow {
 }
 
 impl PoolKey {
-    pub fn new(project: &Path, version: &str, flavor: &str, variant: &str) -> Self {
+    pub fn new(project: &Path, version: &str, flavor: &str, install: &Path, variant: &str) -> Self {
         Self {
             project: project.to_path_buf(),
             version: version.to_owned(),
             flavor: flavor.to_owned(),
+            install: install.to_path_buf(),
             variant: variant.to_owned(),
         }
     }
@@ -362,7 +366,9 @@ impl PoolManager {
                 project.display(),
             )
         })?;
-        let key = PoolKey::new(project, &version, &flavor, variant);
+        let install =
+            bougie_fs::store::project_install_dir(&self.bougie_paths, project, &version, &flavor);
+        let key = PoolKey::new(project, &version, &flavor, &install, variant);
 
         let cached = {
             let map = self.pools.lock().await;
@@ -556,10 +562,7 @@ impl PoolManager {
 
     async fn spawn(&self, key: PoolKey, host: &str) -> Result<Pool> {
         let project = &key.project;
-        let php_install = self
-            .bougie_paths
-            .installs()
-            .join(format!("{}-{}", key.version, key.flavor));
+        let php_install = key.install.clone();
 
         // A project pinned to a **system** (Homebrew/distro) PHP records
         // its interpreter in `resolved-php-path`; managed projects don't.
@@ -1098,8 +1101,20 @@ mod tests {
     #[test]
     fn pool_key_hashes_distinct_variants_separately() {
         let mut m: HashMap<PoolKey, u32> = HashMap::new();
-        let a = PoolKey::new(Path::new("/p"), "8.3.12", "nts", "normal");
-        let b = PoolKey::new(Path::new("/p"), "8.3.12", "nts", "xdebug");
+        let a = PoolKey::new(
+            Path::new("/p"),
+            "8.3.12",
+            "nts",
+            Path::new("/i/8.3.12-nts"),
+            "normal",
+        );
+        let b = PoolKey::new(
+            Path::new("/p"),
+            "8.3.12",
+            "nts",
+            Path::new("/i/8.3.12-nts"),
+            "xdebug",
+        );
         m.insert(a.clone(), 1);
         m.insert(b.clone(), 2);
         assert_eq!(m.get(&a), Some(&1));
@@ -1162,7 +1177,13 @@ mod tests {
     fn test_pool(child: Child, socket: PathBuf) -> Pool {
         let pid = child.id().expect("child has a pid");
         Pool {
-            key: PoolKey::new(Path::new("/p"), "8.3.12", "nts", "xdebug"),
+            key: PoolKey::new(
+                Path::new("/p"),
+                "8.3.12",
+                "nts",
+                Path::new("/i/8.3.12-nts"),
+                "xdebug",
+            ),
             transport: Transport::UnixSocket(socket),
             php_version: "8.3.12-nts".to_owned(),
             started_at: Instant::now(),

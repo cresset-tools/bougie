@@ -13,7 +13,7 @@ use bougie_fetch::{BlobSpec, DownloadBar, Hash, fetch_blob};
 #[cfg(not(target_os = "windows"))]
 use bougie_fetch::ArchiveKind;
 use bougie_fs::lock::ExclusiveGuard;
-use bougie_fs::store::install_dir;
+use bougie_fs::store::{build_install_dir, find_install};
 use bougie_index::wire::LoadDirective;
 use bougie_paths::Paths;
 use bougie_platform::target::Triple;
@@ -180,7 +180,17 @@ pub fn install_php_with_backend_verified(
         &recipe.blob.sha256,
         expected,
     )?;
-    let dest = install_dir(paths, recipe.version, recipe.flavor);
+    // A locked install needs exactly the build the lock pins, which gets a
+    // directory of its own. Otherwise any installed build of the version
+    // will do, as it always has: the live index moving on to a new build
+    // does not make an unlocked sync download it.
+    let build_dest = build_install_dir(paths, recipe.version, recipe.flavor, &recipe.blob.sha256);
+    let dest = if expected.is_some() {
+        build_dest
+    } else {
+        find_install(paths, &recipe.version.to_string(), recipe.flavor.as_str())
+            .unwrap_or(build_dest)
+    };
     let already_present = dest.exists();
     if !already_present && backend.offline() {
         return Err(BougieError::Network {
