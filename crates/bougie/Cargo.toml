@@ -201,7 +201,7 @@ default-features = false
 features = ["env-filter", "fmt", "std"]
 
 [dependencies.walkdir]
-version = "2.5"
+version = "3"
 
 # In-process `unzip` shim — Composer's ZipDownloader prefers a PATH
 # `unzip` over PHP's ZipArchive (faster + preserves Unix mode bits and
