@@ -3,50 +3,28 @@
 //! Most of this surface is a thin IPC client over `bougied`. The
 //! offline subcommands (`catalog`, `add`, `remove`, `list`) need no
 //! running daemon.
-//!
-//! On Windows only `client` and `daemon` build: bougied runs there and
-//! answers the daemon-level methods, but supervises no services yet, so
-//! the rest of the surface stays Unix-only.
 
-pub mod client;
-pub mod daemon;
-
-#[cfg(unix)]
 pub mod add;
-#[cfg(unix)]
 pub mod catalog;
-#[cfg(unix)]
+pub mod client;
 pub mod config_mut;
-#[cfg(unix)]
 pub mod credentials;
-#[cfg(unix)]
+pub mod daemon;
 pub mod down;
-#[cfg(unix)]
 pub mod exec;
-#[cfg(unix)]
 pub mod ide;
-#[cfg(unix)]
 pub mod list;
-#[cfg(unix)]
 pub mod logs;
-#[cfg(unix)]
 pub mod projects;
-#[cfg(unix)]
 pub mod remove;
-#[cfg(unix)]
 pub mod restart;
-#[cfg(unix)]
 pub mod status;
-#[cfg(unix)]
 pub mod up;
-#[cfg(unix)]
-pub mod upgrade;
 
 /// Bridge for `bougie-recipe`'s `set_service_env_provider` hook:
 /// fetches the `BOUGIE_SERVICE_*` env for `project` from a running
 /// `bougied`. Returns empty when bougied is down or the project has
 /// no managed services — recipe steps run unenriched in that case.
-#[cfg(unix)]
 pub fn recipe_env_for_project(project: &std::path::Path) -> Vec<(String, String)> {
     use serde::Deserialize;
     #[derive(Deserialize)]
@@ -57,7 +35,7 @@ pub fn recipe_env_for_project(project: &std::path::Path) -> Vec<(String, String)
     let Ok(paths) = bougie_paths::Paths::from_env() else {
         return Vec::new();
     };
-    if !client::daemon_present(&paths) {
+    if !paths.bougied_sock().exists() {
         return Vec::new();
     }
     let args = serde_json::json!({"project": project});

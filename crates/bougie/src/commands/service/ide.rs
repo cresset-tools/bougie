@@ -84,14 +84,7 @@ pub fn write_phpstorm_datasources(
 
     let existing = std::fs::read_to_string(&path).ok();
     let merged = merge_datasource(existing.as_deref(), &ds);
-    // Atomic (PhpStorm watches and rewrites this file), and private when
-    // new: it carries the tenant's DB password. An existing file keeps the
-    // mode the user gave it.
-    let opts = bougie_fs::atomic::Options {
-        mode: bougie_fs::atomic::Mode::PreserveOr(0o600),
-        sync: false,
-    };
-    bougie_fs::atomic::write_with(&path, merged, opts)?;
+    std::fs::write(&path, merged).wrap_err_with(|| format!("writing {}", path.display()))?;
 
     Ok(Some(path))
 }
