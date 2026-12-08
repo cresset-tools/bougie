@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.58.3](https://github.com/cresset-tools/bougie/compare/bougie-v0.58.2...bougie-v0.58.3) (2026-12-08)
+
+
+### Bug Fixes
+
+* **bougie:** install each PHP build in its own directory ([8ee06cc](https://github.com/cresset-tools/bougie/commit/8ee06cc2f2b23d5e63fe9900c75dce562ff469e9))
+* **bougie:** locked installs fetch the pinned manifest, not the live tag ([64029c8](https://github.com/cresset-tools/bougie/commit/64029c8d643d898988213671c6942b95e93f199d))
+* **bougie:** upgrade walkdir to 3 ([e45241d](https://github.com/cresset-tools/bougie/commit/e45241d4f12afb5b6ec517c9cedb92dde8f9329b))
+
 ## [0.58.2](https://github.com/cresset-tools/bougie/compare/bougie-v0.58.1...bougie-v0.58.2) (2026-12-01)
 
 
