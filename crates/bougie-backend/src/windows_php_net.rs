@@ -153,7 +153,6 @@ impl super::Backend for WindowsPhpNetBackend {
             // closure tarballs. The Windows DLL search path bleeds
             // through `needs_store_on_path` instead.
             closure: Vec::new(),
-            requires: Vec::new(),
             needs_store_on_path: artifact.needs_store_on_path,
             frozen_warning: false,
             yanked_warning: false,
@@ -532,10 +531,9 @@ fn fetch_releases(client: &reqwest::blocking::Client, cache_root: &Path) -> Resu
         detail: error_chain(&e),
     })?;
 
-    // Body first, etag second, each atomic (see nodejs_org::fetch_index).
-    bougie_fs::atomic::write(&body_path, &body)?;
+    fs::write(&body_path, &body).wrap_err_with(|| format!("writing {}", body_path.display()))?;
     if let Some(etag) = new_etag.as_deref() {
-        let _ = bougie_fs::atomic::write(&etag_path, etag);
+        let _ = fs::write(&etag_path, etag);
     }
 
     serde_json::from_slice(&body).wrap_err("parsing fetched releases.json")

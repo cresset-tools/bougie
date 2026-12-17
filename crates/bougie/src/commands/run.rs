@@ -198,7 +198,7 @@ pub fn run(
     // Unix-only: the daemon doesn't run on Windows in Phase 1.
     #[cfg(unix)]
     if let Ok(paths) = Paths::from_env()
-        && crate::commands::service::client::daemon_present(&paths)
+        && paths.bougied_sock().exists()
     {
         for (k, v) in super::env::fetch_service_env(&paths, &project_root) {
             cmd.env(k, v);
@@ -354,7 +354,7 @@ fn is_environment_present(project_root: &Path) -> Result<bool> {
     let Ok((version, flavor)) = read_project_resolved(project_root) else {
         return Ok(false);
     };
-    let install = bougie_fs::store::project_install_dir(&paths, project_root, &version, &flavor);
+    let install = paths.installs().join(format!("{version}-{flavor}"));
     #[cfg(unix)]
     let php_bin = install.join("bin").join("php");
     #[cfg(not(unix))]
@@ -454,7 +454,7 @@ fn run_composer_script(
 
     let service_env: Vec<(String, String)> = Paths::from_env()
         .ok()
-        .filter(crate::commands::service::client::daemon_present)
+        .filter(|paths| paths.bougied_sock().exists())
         .map(|paths| super::env::fetch_service_env(&paths, project_root))
         .unwrap_or_default();
 

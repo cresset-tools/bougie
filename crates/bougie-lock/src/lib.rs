@@ -41,10 +41,6 @@ pub enum ExtensionOrigin {
     Declared,
     Inferred,
     Baseline,
-    /// Pulled in by another locked extension's manifest `requires`
-    /// (redis built with igbinary requires `igbinary`). Not derived from
-    /// project inputs, so drift detection does not expect it there.
-    Required,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,14 +62,6 @@ pub struct TargetArtifacts {
 pub struct ArtifactDigest {
     pub manifest_sha256: String,
     pub blob_sha256: String,
-    /// Server-absolute path of the manifest the digests were taken from,
-    /// e.g. `/versions/<V>/targets/<target>/manifests/php/8.5/<tag>.json`.
-    /// Snapshot paths are immutable, so a locked install can fetch exactly
-    /// this manifest even after the tag is republished with different
-    /// bytes. Absent from locks written before it was recorded; those
-    /// fall back to the live index and then to the lock's `snapshot`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub manifest: Option<String>,
 }
 
 impl ToolchainLock {
@@ -158,9 +146,6 @@ mod tests {
                     php: ArtifactDigest {
                         manifest_sha256: "a".repeat(64),
                         blob_sha256: "b".repeat(64),
-                        manifest: Some(
-                            "/versions/20260730T120000Z/targets/x86_64-unknown-linux-gnu/manifests/php/8.4/php-8.4.21-x86_64-unknown-linux-gnu-nts.json".into(),
-                        ),
                     },
                     extensions: BTreeMap::new(),
                     services: BTreeMap::new(),
@@ -177,22 +162,6 @@ mod tests {
         assert_eq!(parsed, lock);
         assert!(text.contains("[extensions.redis]"));
         assert!(text.contains("[targets.x86_64-unknown-linux-gnu.php]"));
-        assert!(text.contains("manifest = \"/versions/20260730T120000Z/"));
-    }
-
-    #[test]
-    fn digest_without_manifest_path_still_parses() {
-        // Locks written before `manifest` was recorded.
-        let mut lock = fixture();
-        lock.targets
-            .get_mut("x86_64-unknown-linux-gnu")
-            .unwrap()
-            .php
-            .manifest = None;
-        let text = lock.to_toml().unwrap();
-        assert!(!text.contains("manifest ="));
-        let parsed: ToolchainLock = toml_edit::de::from_str(&text).unwrap();
-        assert_eq!(parsed, lock);
     }
 
     #[test]

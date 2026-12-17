@@ -2785,26 +2785,9 @@ pub fn write_repositories_overlay(
     let mut s = serde_json::to_string_pretty(&Value::Array(entries))
         .map_err(|e| BuildError::Internal(format!("serializing {}: {e}", path.display())))?;
     s.push('\n');
-    // Atomic: the resolver reads this overlay, and a crash mid-write
-    // would leave invalid JSON that fails every later install.
-    bougie_fs::atomic::write(&path, s)
-        .map_err(|e| BuildError::Internal(format!("writing {}: {e:#}", path.display())))?;
+    std::fs::write(&path, s.as_bytes())
+        .map_err(|e| BuildError::Internal(format!("writing {}: {e}", path.display())))?;
     Ok((path, added))
-}
-
-/// Replace bougie's credential store atomically and `0600` from the
-/// start. Writing in place let a concurrent resolver read an empty or
-/// partial file, a crash left corrupt JSON, and the old chmod-after-write
-/// left a newly created file holding secrets at the umask default
-/// (usually 0644) until the chmod ran. Every write now also tightens a
-/// file an older bougie left looser.
-fn write_credentials_file(path: &Path, contents: &str) -> Result<(), BuildError> {
-    let opts = bougie_fs::atomic::Options {
-        mode: bougie_fs::atomic::Mode::Exact(0o600),
-        sync: false,
-    };
-    bougie_fs::atomic::write_with(path, contents, opts)
-        .map_err(|e| BuildError::Internal(format!("writing {}: {e:#}", path.display())))
 }
 
 /// The absolute path of a project's repositories overlay
@@ -2999,7 +2982,16 @@ pub(crate) fn write_http_basic_at(
     let mut s = serde_json::to_string_pretty(&doc)
         .map_err(|e| BuildError::Internal(format!("serializing {}: {e}", path.display())))?;
     s.push('\n');
-    write_credentials_file(path, &s)
+    std::fs::write(path, s.as_bytes())
+        .map_err(|e| BuildError::Internal(format!("writing {}: {e}", path.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Best-effort tightening; a failure here doesn't invalidate the
+        // write (the credential is stored), so don't propagate it.
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
 }
 
 /// Merge a `bearer` token for `host` into bougie's own credential store
@@ -3053,7 +3045,16 @@ pub(crate) fn write_bearer_at(path: &Path, host: &str, token: &str) -> Result<()
     let mut s = serde_json::to_string_pretty(&doc)
         .map_err(|e| BuildError::Internal(format!("serializing {}: {e}", path.display())))?;
     s.push('\n');
-    write_credentials_file(path, &s)
+    std::fs::write(path, s.as_bytes())
+        .map_err(|e| BuildError::Internal(format!("writing {}: {e}", path.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Best-effort tightening; a failure here doesn't invalidate the
+        // write (the credential is stored), so don't propagate it.
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
 }
 
 /// Parse the JSON body of the `COMPOSER_AUTH` environment variable.

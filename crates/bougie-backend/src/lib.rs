@@ -78,43 +78,6 @@ pub trait Backend {
         opts: ResolveOptions,
     ) -> Result<ExtRecipe>;
 
-    /// Resolve the exact interpreter a `bougie.lock` pins, located by its
-    /// manifest digest rather than re-resolved by version. A tag can be
-    /// republished with different bytes, so "newest 8.4.21 NTS" may no
-    /// longer be what the lock recorded. The caller still verifies the
-    /// returned digests against the lock.
-    ///
-    /// The default resolves by version, which is right for backends whose
-    /// artifacts never change under a version (windows.php.net).
-    fn resolve_php_locked(
-        &self,
-        spec: &VersionLike,
-        flavor: Flavor,
-        _locked: &LockedArtifact<'_>,
-    ) -> Result<PhpRecipe> {
-        self.resolve_php(spec, flavor, ResolveOptions { allow_yanked: true })
-    }
-
-    /// [`resolve_php_locked`] for an extension.
-    ///
-    /// [`resolve_php_locked`]: Self::resolve_php_locked
-    fn resolve_extension_locked(
-        &self,
-        name: &str,
-        php_minor: PartialVersion,
-        flavor: Flavor,
-        version_pin: &str,
-        _locked: &LockedArtifact<'_>,
-    ) -> Result<ExtRecipe> {
-        self.resolve_extension(
-            name,
-            php_minor,
-            flavor,
-            Some(version_pin),
-            ResolveOptions { allow_yanked: true },
-        )
-    }
-
     /// Borrow the backend's HTTP client. Exposed so [`fetch_into`]'s
     /// default impl (and the test harness) can drive
     /// [`bougie_fetch::fetch_blob`] without re-building a client.
@@ -142,17 +105,6 @@ pub trait Backend {
         let spec = blob.as_blob_spec(partial_dir, install_root);
         fetch_blob(self.client(), &spec, bar)
     }
-}
-
-/// What a `bougie.lock` records for one artifact on one target.
-#[derive(Debug, Clone, Copy)]
-pub struct LockedArtifact<'a> {
-    /// The manifest's sha256: the artifact's identity.
-    pub manifest_sha256: &'a str,
-    /// The manifest's server-absolute path, when the lock recorded it.
-    pub manifest_path: Option<&'a str>,
-    /// The lock's `snapshot`: the publish it was resolved against.
-    pub snapshot: &'a str,
 }
 
 /// Pick the right backend for the host target.
@@ -272,9 +224,6 @@ pub struct ExtRecipe {
     pub artifact_rel: PathBuf,
     pub load: LoadDirective,
     pub closure: Vec<ClosureRef>,
-    /// Other extensions this one needs installed and loaded alongside it
-    /// (the manifest's `requires`). Always empty for windows.php.net.
-    pub requires: Vec<String>,
     pub needs_store_on_path: bool,
     pub frozen_warning: bool,
     pub yanked_warning: bool,

@@ -212,9 +212,7 @@ fn install_then_list_then_find_then_uninstall() {
         .clone();
     let line = String::from_utf8(out).unwrap();
     let path_str = line.trim();
-    // Each build of a version gets its own directory, named by its blob.
-    let build_bin = format!("8.3.12-nts-{}/bin/php", &fx.blob_sha[..8]);
-    assert!(path_str.ends_with(&build_bin), "got: {path_str}");
+    assert!(path_str.ends_with("8.3.12-nts/bin/php"), "got: {path_str}");
 
     // re-install is idempotent ("already")
     env.bougie()
@@ -247,6 +245,8 @@ fn install_then_list_then_find_then_uninstall() {
         .assert()
         .success()
         .stdout(contains("no PHP interpreters installed"));
+
+    let _ = fx.blob_sha; // hush unused
 }
 
 #[test]
