@@ -201,6 +201,9 @@ full Composer-compatible flag parity.
   `--upgrade-package NAME` (`-P`, repeatable: `php`, an extension, or a
   service) moves just that one. `--all-targets` records digests for every target the index
   serves, so CI on another OS can use `sync --locked` straight away.
+  `bougie.lock` records each build's manifest path and digest; installs from
+  it fetch exactly that build rather than re-resolving the tag, so a
+  republished tag cannot break a locked project.
   Content-hash match → offline no-op. `--script FILE`
   locks a single-file script's inline dependencies into an adjacent
   `<file>.lock` instead.
@@ -238,14 +241,21 @@ applied to a single PHP file instead of a project:
 
 - `install [REQUESTS...] [--flavor nts|nts-debug|zts|zts-debug] [--bare] [--without EXT]...`
   — with no request, installs the latest PHP.
-- `uninstall REQUESTS... [--flavor …]`
+- `uninstall REQUESTS... [--flavor …]` — a version removes every installed
+  build of it; pass an install path to remove just one.
 - `list [REQUEST] [--only-installed] [--only-available] [--all-versions] [--all-platforms] [--all-arches] [--show-urls]`
+  — one row per installed build, so a version can appear twice (told apart
+  by path).
 - `find [REQUEST]` — search for an interpreter.
 - `pin REQUEST [--toml | --composer]` — pin the project's PHP version.
 - `upgrade [MINOR]` — refresh installed interpreters to the latest patch.
 - `dir` — print the PHP install directory.
 
 Version request grammar: `8.3`, `8.3.12`, `8.3+zts`, constraints like `~8.3`.
+
+Each PHP build installs to its own directory, so projects locked to different
+builds of the same version coexist; unlocked installs reuse any installed
+build of the version.
 
 ### Node.js — `bougie node`
 
@@ -389,8 +399,11 @@ redis, opensearch, rabbitmq, mailpit, server (the dev HTTP server —
 declared/added as `server`, not `bougie-server`). `mkcert` is a
 separate tool fetched by `bougie server tls install`, not a catalog entry.
 Multiple versions of the same service can run side by side (e.g. `mysql@8.4`
-next to `mysql@8.0` in a sibling project) — each `(name, version)` pair gets
-its own tenant tree and port allocation.
+next to `mysql@8.0` in a sibling project, or opensearch 2.19 next to 3.x) —
+each `(name, version)` pair gets its own tenant tree and port allocation. An
+unpinned service without a lock stays on the release line (major.minor) the
+project already has data on, taking that line's newest patch; only a project
+that never ran the service gets the catalog default.
 
 - `bougie service up [NAMES...] [-d|--detach]` — start declared (or named)
   services and provision this project's tenant. Attaches to the combined log
@@ -413,6 +426,12 @@ its own tenant tree and port allocation.
   service reaches its own client only via `bougie service exec mysql --
   mysql ...` (or `-- mysqldump`, `-- mysqladmin`).
 - `bougie service restart [NAMES...]`
+- `bougie service upgrade NAME [--to VERSION]` — move this project to a newer
+  release line of a service and take its data along (only `opensearch` so far,
+  e.g. 2.19 → 3; one major at a time). `--to` takes a version or constraint
+  and defaults to the newest version bougie ships. The old data is copied, not moved, so pinning the old line
+  again rolls back. Patch bumps on the same line need no upgrade — `up`
+  carries the data over by itself.
 - `bougie service status [NAME]`
 - `bougie service credentials [NAME] [--env]` — print this project's tenant
   connection info — including passwords — for wiring up external clients
