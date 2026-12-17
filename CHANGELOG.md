@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.58.4](https://github.com/cresset-tools/bougie/compare/bougie-v0.58.3...bougie-v0.58.4) (2026-12-17)
+
+
+### Bug Fixes
+
+* **bougie:** bump serde_json to 1.0.157 for RustSec advisories ([5c95913](https://github.com/cresset-tools/bougie/commit/5c959132bcf1f74c35b26a45ce30e1d8a4c658a3))
+
 ## [0.58.3](https://github.com/cresset-tools/bougie/compare/bougie-v0.58.2...bougie-v0.58.3) (2026-12-08)
 
 
