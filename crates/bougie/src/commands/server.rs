@@ -230,9 +230,20 @@ fn resolve_web_root(project_root: &std::path::Path, explicit: Option<&str>) -> R
     ))
 }
 
-/// Read the shared server's listen port from the bougied-managed
-/// `server.toml`; falls back to the engine default when unreadable.
+/// The port the shared server is listening on. bougied records the port it
+/// actually bound in the server's `endpoint.json`, which differs from the
+/// configured `listen` when that port was taken at start (the supervisor
+/// moves to a free one and reuses it afterwards), so that comes first. Then
+/// the `listen` address in the bougied-managed `server.toml`, then the
+/// engine default.
 pub(crate) fn server_listen_port(paths: &bougie_paths::Paths) -> u16 {
+    bougie_daemon::daemon::endpoint::load_for(paths, "server", server_state_version())
+        .map_or_else(|| configured_listen_port(paths), |ep| ep.primary)
+}
+
+/// The port in the server's configured `listen` address, or the engine
+/// default when the config is unreadable.
+fn configured_listen_port(paths: &bougie_paths::Paths) -> u16 {
     let cfg_path = paths
         .service_conf("server", server_state_version())
         .join("server.toml");
@@ -624,6 +635,20 @@ mod tests {
     fn verdict_of(strs: &[&str]) -> DnsVerdict {
         let addrs: Vec<SocketAddr> = strs.iter().map(|s| s.parse().unwrap()).collect();
         dns_verdict(std::io::Result::Ok(addrs))
+    }
+
+    #[test]
+    fn listen_port_prefers_the_recorded_endpoint() {
+        // The supervisor moved the server off a busy 7080: the bound port
+        // in endpoint.json wins over the default (and the config).
+        use bougie_daemon::daemon::endpoint::ServiceEndpoint;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let paths = bougie_paths::Paths::new(tmp.path().join("home"), tmp.path().join("cache"));
+        assert_eq!(super::server_listen_port(&paths), 7080, "nothing recorded");
+        ServiceEndpoint::new(7082)
+            .save(&paths.service_endpoint("server", super::server_state_version()))
+            .unwrap();
+        assert_eq!(super::server_listen_port(&paths), 7082);
     }
 
     #[test]
