@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Bougie\Share\Plugin;
 
+use Bougie\Share\Model\BougieHost;
 use Magento\Store\Model\Store;
 
 /**
@@ -22,9 +23,6 @@ use Magento\Store\Model\Store;
  */
 class RequestRelativeBaseUrl
 {
-    /** Hosts bougie serves: the dev domain and the share domain. */
-    private const BOUGIE_HOST = '/\.(bougie\.run|bougie\.show)$/';
-
     /**
      * @param string $result The base URL Magento resolved from config.
      * @return string The base URL, re-hosted onto the current request.
@@ -35,13 +33,8 @@ class RequestRelativeBaseUrl
             return $result;
         }
 
-        $host = $_SERVER['HTTP_X_FORWARDED_HOST'] ?? ($_SERVER['HTTP_HOST'] ?? '');
-        // A proxy chain may send a comma-separated list; the client-facing host
-        // is the first entry.
-        if (strpos($host, ',') !== false) {
-            $host = trim(explode(',', $host)[0]);
-        }
-        if (!preg_match(self::BOUGIE_HOST, $host)) {
+        $host = BougieHost::requestHost();
+        if ($host === null) {
             return $result;
         }
 
