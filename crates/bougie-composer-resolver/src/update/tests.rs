@@ -2386,6 +2386,77 @@ fn vcs_repo_resolves_from_git_source() {
     assert_eq!(src.reference, tag_sha);
 }
 
+#[cfg(unix)]
+#[test]
+fn latest_versions_reads_vcs_and_path_repos() {
+    // `bougie add` picks its default constraint from `latest_versions`.
+    // A package only a vcs or path repo carries must be found there, the
+    // way a resolve finds it, not reported as missing.
+    use crate::query::latest_versions;
+
+    let tmp = TempDir::new().unwrap();
+    let paths = paths_in(tmp.path());
+
+    let origin = tmp.path().join("origin");
+    std::fs::create_dir_all(&origin).unwrap();
+    let git = |args: &[&str]| {
+        let st = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&origin)
+            .args([
+                "-c",
+                "user.email=t@e",
+                "-c",
+                "user.name=t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(origin.join("composer.json"), r#"{"name":"acme/lib"}"#).unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "v1"]);
+    git(&["tag", "v1.2.0"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "v1.3"]);
+    git(&["tag", "v1.3.0"]);
+    let url = format!("file://{}", origin.display());
+
+    let local = tmp.path().join("local");
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::write(
+        local.join("composer.json"),
+        r#"{"name":"acme/local","version":"2.0.0"}"#,
+    )
+    .unwrap();
+
+    // `git` is Composer's alias for `vcs`; Packagist is off so nothing
+    // here touches the network.
+    let proj = tmp.path().join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let composer_json = json!({
+        "name": "acme/app",
+        "repositories": [
+            {"type": "git", "url": url},
+            {"type": "path", "url": local.display().to_string()},
+            {"packagist.org": false}
+        ]
+    });
+    std::fs::write(proj.join("composer.json"), composer_json.to_string()).unwrap();
+
+    let names = ["Acme/Lib", "acme/local", "acme/missing"].map(String::from);
+    let found = latest_versions(&paths, &proj, &names, false).expect("lookup succeeds");
+
+    let lib = found.get("acme/lib").expect("vcs package found");
+    assert!(lib.contains(&"1.3.0".to_owned()), "{lib:?}");
+    assert!(lib.contains(&"1.2.0".to_owned()), "{lib:?}");
+    assert_eq!(found.get("acme/local"), Some(&vec!["2.0.0".to_owned()]));
+    assert!(!found.contains_key("acme/missing"));
+}
+
 #[test]
 fn unsupported_repo_warnings_names_dropped_repos() {
     use crate::update::unsupported_repo_warnings;
