@@ -49,14 +49,19 @@ const DEFAULT_RELAY_SNI: &str = "tunnel.bougie.show";
 /// hosts). Best-effort — a fixup failure must never block the share.
 fn apply_share_fixup(project_root: &Path) {
     match share_fixup::ensure(project_root) {
-        Ok(FixupOutcome::Installed) => {
+        Ok(FixupOutcome::Installed { warnings }) => {
             tracing::info!("installed the Bougie_Share request-relative base_url module");
+            // Logging is off by default, so these go to stderr: they name a
+            // step the user has to take for the share to work.
+            for w in warnings {
+                eprintln!("warning: {w}");
+            }
         }
         Ok(FixupOutcome::InstalledWordPress) => {
             tracing::info!("installed the bougie-share.php WordPress must-use plugin");
         }
         Ok(FixupOutcome::AlreadyInstalled | FixupOutcome::NotApplicable) => {}
-        Err(e) => tracing::warn!("share base_url fixup skipped: {e:#}"),
+        Err(e) => eprintln!("warning: couldn't set up share URLs for this project: {e:#}"),
     }
 }
 
