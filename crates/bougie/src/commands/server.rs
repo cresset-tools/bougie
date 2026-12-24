@@ -259,8 +259,9 @@ fn configured_listen_port(paths: &bougie_paths::Paths) -> u16 {
         .unwrap_or(7080)
 }
 
-/// Best-effort browser launch. Silent no-op target on headless boxes —
-/// callers ignore the error and the URL is printed regardless.
+/// Best-effort browser launch. Errors when the launcher can't start or
+/// exits non-zero, so callers can say whether a browser opened; the URL is
+/// printed regardless.
 pub(crate) fn open_url(url: &str) -> Result<()> {
     let mut cmd;
     #[cfg(target_os = "macos")]
@@ -280,8 +281,33 @@ pub(crate) fn open_url(url: &str) -> Result<()> {
         cmd = std::process::Command::new("xdg-open");
         cmd.arg(url);
     }
-    cmd.spawn()?;
-    Ok(())
+    // The launcher's own complaints ("no method available for opening")
+    // would only clutter the output; a failure is reported by its status.
+    cmd.stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let child = cmd.spawn()?;
+    wait_for_launcher(child, std::time::Duration::from_secs(5))
+}
+
+/// Judge a browser launcher by how it exits: non-zero means nothing
+/// opened (xdg-open with no browser, a `$BROWSER` that refused). One still
+/// running after `grace` is taken to have opened the page, since some
+/// launchers stay attached to the browser, and is left to run.
+fn wait_for_launcher(mut child: std::process::Child, grace: std::time::Duration) -> Result<()> {
+    let deadline = std::time::Instant::now() + grace;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(eyre::eyre!("the browser launcher failed ({status})"))
+            };
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 use bougie_output::output::emit;
@@ -635,6 +661,26 @@ mod tests {
     fn verdict_of(strs: &[&str]) -> DnsVerdict {
         let addrs: Vec<SocketAddr> = strs.iter().map(|s| s.parse().unwrap()).collect();
         dns_verdict(std::io::Result::Ok(addrs))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launcher_exit_status_decides_whether_a_browser_opened() {
+        use std::process::Command;
+        use std::time::Duration;
+        let run = |script: &str| {
+            let child = Command::new("sh").args(["-c", script]).spawn().unwrap();
+            super::wait_for_launcher(child, Duration::from_millis(500))
+        };
+        assert!(run("exit 0").is_ok());
+        assert!(
+            run("exit 3").is_err(),
+            "a failed launcher is not an open browser"
+        );
+        assert!(
+            run("sleep 5").is_ok(),
+            "a launcher still running counts as opened"
+        );
     }
 
     #[test]
