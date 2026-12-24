@@ -134,17 +134,17 @@ pub(crate) fn sign_in(
             } else {
                 "To sign in, visit"
             };
-            eprintln!(
+            anstream::eprintln!(
                 "{lead}:\n\n    {}\n\nthen paste the code it shows here.\n",
-                auth_url(uri)
+                bougie_output::link(&auth_url(uri))
             );
             eprint!("Code: ");
             let _ = std::io::stderr().flush();
         }
         None if !opened => {
-            eprintln!(
+            anstream::eprintln!(
                 "To sign in, open this link in a browser on this machine:\n\n    {}\n",
-                auth_url(loopback_uri.as_deref().unwrap_or_default())
+                bougie_output::link(&auth_url(loopback_uri.as_deref().unwrap_or_default()))
             );
         }
         None => {}

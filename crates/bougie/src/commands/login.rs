@@ -202,9 +202,12 @@ fn device_flow(client: &reqwest::blocking::Client, base: &str) -> Result<String>
         .verification_uri_complete
         .as_deref()
         .unwrap_or(&start.verification_uri);
-    eprintln!(
+    // The link opens the pre-filled page; the visible URL plus the code
+    // still work when it's typed on another device.
+    anstream::eprintln!(
         "To finish signing in, open\n\n    {}\n\nand confirm this code: {}\n",
-        start.verification_uri, start.user_code
+        bougie_output::hyperlink(verify, &start.verification_uri),
+        start.user_code
     );
     if crate::commands::server::open_url(verify).is_ok() {
         eprintln!("(opened your browser)\n");

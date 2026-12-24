@@ -370,7 +370,10 @@ async fn on_share_event(ev: Event, current: &mut String, site: &ShareSite<'_>) -
             );
         }
         Event::Reconnected(handle) if handle.host == *current => {
-            eprintln!("reconnected — still sharing at {}", handle.url);
+            anstream::eprintln!(
+                "reconnected — still sharing at {}",
+                bougie_output::link(&handle.url)
+            );
         }
         Event::Reconnected(handle) => {
             remove_share_host(site.server_toml, current, site.paths).await;
@@ -471,7 +474,12 @@ struct ShareResult {
 
 impl bougie_output::output::Render for ShareResult {
     fn render_text(&self, w: &mut dyn std::io::Write) -> std::io::Result<()> {
-        writeln!(w, "sharing {} at {}", self.project.display(), self.url)?;
+        writeln!(
+            w,
+            "sharing {} at {}",
+            self.project.display(),
+            bougie_output::link(&self.url)
+        )?;
         match &self.view_password {
             Some(pw) => writeln!(w, "  view password: {pw}")?,
             None => writeln!(
