@@ -1910,6 +1910,89 @@ fn wildcard_replace_satisfies_unrelated_range() {
 }
 
 #[test]
+fn virtual_is_decided_after_the_packages_that_require_it() {
+    // The openai-php/client case. `acme/guzzle` provides the virtual
+    // at exactly `1.0`; `acme/discovery` provides it at `*`.
+    // `acme/client` >=0.21 requires the virtual at `^1.0.1`, which only
+    // the wildcard can satisfy; 0.3.5 doesn't need it. `acme/early`
+    // requires the virtual at `*` and has one version, so it is
+    // decided before `acme/client`. The virtual used to be decided
+    // right after it (one candidate), at guzzle's `1.0`, and the
+    // resolver then rejected acme/client 0.22.0 and 0.21.0 and
+    // settled on 0.3.5.
+    let tmp = TempDir::new().unwrap();
+    let paths = paths_in(tmp.path());
+
+    let guzzle = p2_body_with_extras(
+        "acme/guzzle",
+        &[(
+            "7.0.0",
+            json!({}),
+            json!({"provide": {"acme/client-impl": "1.0"}}),
+        )],
+    );
+    let discovery = p2_body_with_extras(
+        "acme/discovery",
+        &[(
+            "1.22.0",
+            json!({}),
+            json!({"provide": {"acme/client-impl": "*"}}),
+        )],
+    );
+    let early = p2_body("acme/early", &[("1.0.0", json!({"acme/client-impl": "*"}))]);
+    let client = p2_body(
+        "acme/client",
+        &[
+            (
+                "0.22.0",
+                json!({"acme/client-impl": "^1.0.1", "acme/discovery": "^1.20"}),
+            ),
+            (
+                "0.21.0",
+                json!({"acme/client-impl": "^1.0.1", "acme/discovery": "^1.20"}),
+            ),
+            ("0.3.5", json!({"acme/guzzle": "^7.0"})),
+        ],
+    );
+
+    let rt = rt();
+    let (uri, _server) = rt.block_on(async {
+        let server = MockServer::start().await;
+        mount_p2(&server, "acme/guzzle", guzzle).await;
+        mount_p2(&server, "acme/discovery", discovery).await;
+        mount_p2(&server, "acme/early", early).await;
+        mount_p2(&server, "acme/client", client).await;
+        (server.uri(), server)
+    });
+
+    let composer_json = json!({
+        "require": {
+            "acme/guzzle": "^7.0",
+            "acme/discovery": "^1.0",
+            "acme/early": "^1.0",
+            "acme/client": "^0",
+        },
+    });
+    let http = crate::metadata::build_client().unwrap();
+    let provider = ResolveProvider::build(
+        http,
+        paths,
+        crate::metadata::Repo::from_url(uri),
+        &composer_json,
+        true,
+    )
+    .unwrap();
+    provider.pre_fetch_closure().unwrap();
+    let root = provider.root_version();
+
+    let solution = resolve(&provider, PubGrubPackage::Root, root).unwrap();
+    let client = solution
+        .get(&PubGrubPackage::Package("acme/client".into()))
+        .unwrap();
+    assert_eq!(client.to_string(), "0.22.0.0");
+}
+
+#[test]
 fn wildcard_replace_does_not_synthesize_without_consumer() {
     // No consumer requires the wrapper. The wildcard should not
     // synthesize a candidate, and the solution should not include
