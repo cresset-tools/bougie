@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.59.0](https://github.com/cresset-tools/bougie/compare/bougie-v0.58.3...bougie-v0.59.0) (2026-12-25)
+
+
+### Features
+
+* **bougie:** make the sign-in and share URLs clickable ([6b41c4e](https://github.com/cresset-tools/bougie/commit/6b41c4e9181a8d44c6b6f9f7f3afaac806f12f44))
+
+
+### Bug Fixes
+
+* **bougie:** bump serde_json to 1.0.157 for RustSec advisories ([5c95913](https://github.com/cresset-tools/bougie/commit/5c959132bcf1f74c35b26a45ce30e1d8a4c658a3))
+* **bougie:** decide virtual packages after the packages that require them ([c134531](https://github.com/cresset-tools/bougie/commit/c1345316543fdf0379b95a6869f4e06e34ae8334))
+* **bougie:** don't claim the browser opened when the launcher failed ([b822e94](https://github.com/cresset-tools/bougie/commit/b822e9473999a9a0a66339d11ec8184f8e6a178e))
+* **bougie:** don't re-resolve requires with a stability flag on every lock ([00104ef](https://github.com/cresset-tools/bougie/commit/00104ef522962fc93bf2dbbd1023ca6ffdab71ec))
+* **bougie:** find packages from vcs and path repositories in bougie add ([e8bb439](https://github.com/cresset-tools/bougie/commit/e8bb4392afa2ee9b8ce1eaee462b65d305ad5307))
+* **bougie:** make Magento shares work on Mage-OS and reach the admin ([ae94cbe](https://github.com/cresset-tools/bougie/commit/ae94cbed4c2ed2874da80839b4ab6efea7e4f1c8))
+* **bougie:** share and server URLs use the port the server bound ([867dc05](https://github.com/cresset-tools/bougie/commit/867dc053853abf939b0e085f48828630eebb5a0a))
+
 ## [0.58.3](https://github.com/cresset-tools/bougie/compare/bougie-v0.58.2...bougie-v0.58.3) (2026-12-08)
 
 
