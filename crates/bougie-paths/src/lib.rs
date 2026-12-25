@@ -372,43 +372,16 @@ impl Paths {
     // `state/`; everything else hangs under `state/services/<name>/`.
     //
     // These all sit under `state` (= `home`). On Unix that's
-    // XDG_DATA_HOME, matching today's behaviour. On Windows the daemon
-    // listens on a named pipe instead of `bougied.sock` (see
-    // `bougied_pipe_name`) and holds its singleton lock on
-    // `bougied.lock`, keeping the pid file readable.
+    // XDG_DATA_HOME, matching today's behaviour; on Windows the daemon
+    // doesn't run so the paths are computed but unused.
 
     /// Unix socket the `bougied` daemon listens on (mode 0600).
     pub fn bougied_sock(&self) -> PathBuf {
         self.state().join("bougied.sock")
     }
-    /// Named pipe the `bougied` daemon listens on (Windows):
-    /// `\\.\pipe\bougied-<12 hex>`. The pipe namespace is machine-wide
-    /// and has no filesystem rendezvous, so the name is derived from the
-    /// state dir: each user, and each `BOUGIE_HOME` (parallel test runs),
-    /// gets its own pipe. The path is lowercased first because Windows
-    /// paths are case-insensitive and two spellings must agree.
-    pub fn bougied_pipe_name(&self) -> String {
-        use sha2::{Digest, Sha256};
-        let state = self.state().to_string_lossy().to_lowercase();
-        let digest = Sha256::digest(state.as_bytes());
-        let mut name = String::from(r"\\.\pipe\bougied-");
-        for b in digest.iter().take(6) {
-            use std::fmt::Write as _;
-            let _ = write!(name, "{b:02x}");
-        }
-        name
-    }
-    /// Pid file for the running daemon. On Unix it is also flock'd for
-    /// the singleton; on Windows the lock lives on [`Self::bougied_lock`]
-    /// instead, because a Windows file lock is mandatory and would stop
-    /// `bougie service daemon status` from reading the pid.
+    /// Pid file for the running daemon (also flock'd for singleton).
     pub fn bougied_pid(&self) -> PathBuf {
         self.state().join("bougied.pid")
-    }
-    /// Singleton lock file for the daemon on Windows (see
-    /// [`Self::bougied_pid`]).
-    pub fn bougied_lock(&self) -> PathBuf {
-        self.state().join("bougied.lock")
     }
     /// The daemon's own diagnostic log. The CLI points bougied's
     /// stderr here at spawn time (rotating a grown file to `.1`), so
@@ -915,18 +888,6 @@ mod tests {
             p.project_conn_socket(root, "redis.sock"),
             p.project_conn_socket(Path::new("/srv/other"), "redis.sock")
         );
-    }
-
-    #[test]
-    fn bougied_pipe_name_is_per_home_and_case_insensitive() {
-        let a = Paths::new(PathBuf::from("/h"), PathBuf::from("/c"));
-        let a_upper = Paths::new(PathBuf::from("/H"), PathBuf::from("/c"));
-        let b = Paths::new(PathBuf::from("/other"), PathBuf::from("/c"));
-        let name = a.bougied_pipe_name();
-        assert!(name.starts_with(r"\\.\pipe\bougied-"), "{name}");
-        assert_eq!(name.len(), r"\\.\pipe\bougied-".len() + 12, "{name}");
-        assert_eq!(name, a_upper.bougied_pipe_name());
-        assert_ne!(name, b.bougied_pipe_name());
     }
 
     #[test]

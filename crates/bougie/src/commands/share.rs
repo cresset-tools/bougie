@@ -49,19 +49,14 @@ const DEFAULT_RELAY_SNI: &str = "tunnel.bougie.show";
 /// hosts). Best-effort — a fixup failure must never block the share.
 fn apply_share_fixup(project_root: &Path) {
     match share_fixup::ensure(project_root) {
-        Ok(FixupOutcome::Installed { warnings }) => {
+        Ok(FixupOutcome::Installed) => {
             tracing::info!("installed the Bougie_Share request-relative base_url module");
-            // Logging is off by default, so these go to stderr: they name a
-            // step the user has to take for the share to work.
-            for w in warnings {
-                eprintln!("warning: {w}");
-            }
         }
         Ok(FixupOutcome::InstalledWordPress) => {
             tracing::info!("installed the bougie-share.php WordPress must-use plugin");
         }
         Ok(FixupOutcome::AlreadyInstalled | FixupOutcome::NotApplicable) => {}
-        Err(e) => eprintln!("warning: couldn't set up share URLs for this project: {e:#}"),
+        Err(e) => tracing::warn!("share base_url fixup skipped: {e:#}"),
     }
 }
 
@@ -375,10 +370,7 @@ async fn on_share_event(ev: Event, current: &mut String, site: &ShareSite<'_>) -
             );
         }
         Event::Reconnected(handle) if handle.host == *current => {
-            anstream::eprintln!(
-                "reconnected — still sharing at {}",
-                bougie_output::link(&handle.url)
-            );
+            eprintln!("reconnected — still sharing at {}", handle.url);
         }
         Event::Reconnected(handle) => {
             remove_share_host(site.server_toml, current, site.paths).await;
@@ -479,12 +471,7 @@ struct ShareResult {
 
 impl bougie_output::output::Render for ShareResult {
     fn render_text(&self, w: &mut dyn std::io::Write) -> std::io::Result<()> {
-        writeln!(
-            w,
-            "sharing {} at {}",
-            self.project.display(),
-            bougie_output::link(&self.url)
-        )?;
+        writeln!(w, "sharing {} at {}", self.project.display(), self.url)?;
         match &self.view_password {
             Some(pw) => writeln!(w, "  view password: {pw}")?,
             None => writeln!(

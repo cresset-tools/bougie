@@ -9,13 +9,16 @@ use std::process::ExitCode;
 mod debug_dump;
 
 fn main() -> ExitCode {
-    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    let role = shim::role_from_args(&args);
+    let argv0 = std::env::args_os().next().unwrap_or_default();
+    let role = shim::role_from_argv0(&argv0);
     // The bougied role gets a useful default filter: its stderr is
     // captured to `state/bougied.log` by the CLI that spawns it (see
     // `spawn_daemon`), and an `off` default would leave that file
     // empty exactly when a headless environment needs it.
+    #[cfg(unix)]
     let daemon_defaults = matches!(role, Some(shim::Role::Bougied));
+    #[cfg(not(unix))]
+    let daemon_defaults = false;
     init_tracing(daemon_defaults);
     if let Some(role) = role {
         return match shim::exec(role) {

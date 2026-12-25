@@ -24,14 +24,6 @@
 //! after the config cache, touching no stored config at all — so it's
 //! per-request, never trips the detector, and lets the config cache stay on.
 //!
-//! A second plugin lets the admin answer on bougie hosts: Magento matches the
-//! admin host against the *configured* base URL, which the first plugin doesn't
-//! reach, so the admin would 404 on a share.
-//!
-//! Installing or updating the module also clears the generated code that bakes
-//! in the plugin list (see [`STALE_GENERATED`]); `cache:flush` alone leaves the
-//! old interceptors in place and the plugins never run.
-//!
 //! The module is inert on any non-bougie host, so it's safe to leave installed;
 //! we deploy it once (idempotent) and never tear it down.
 
@@ -56,30 +48,9 @@ const MODULE_FILES: &[(&str, &str)] = &[
         include_str!("share_assets/magento/etc/di.xml"),
     ),
     (
-        "Model/BougieHost.php",
-        include_str!("share_assets/magento/Model/BougieHost.php"),
-    ),
-    (
         "Plugin/RequestRelativeBaseUrl.php",
         include_str!("share_assets/magento/Plugin/RequestRelativeBaseUrl.php"),
     ),
-    (
-        "Plugin/BougieHostIsBackend.php",
-        include_str!("share_assets/magento/Plugin/BougieHostIsBackend.php"),
-    ),
-];
-
-/// Generated code that bakes in the plugin list, relative to the project
-/// root: the compiled-plugin cache (Mage-OS ships
-/// `creatuity/magento2-interceptors`, which writes it and generates
-/// interceptors that call plugins directly) and the interceptors of the
-/// classes `Bougie_Share` plugs into. `cache:flush` clears neither, so a
-/// module installed after they were built never runs. Magento regenerates
-/// them on the next request outside production mode.
-const STALE_GENERATED: &[&str] = &[
-    "generated/metadata/staticcache",
-    "generated/code/Magento/Store/Model/Store",
-    "generated/code/Magento/Backend/App/Area/FrontNameResolver",
 ];
 
 /// The `WordPress` must-use plugin; written as `<mu-plugins>/bougie-share.php`.
@@ -98,16 +69,15 @@ const WORDPRESS_ROOTS: &[&str] = &[
 ];
 
 /// What `ensure` did, so the caller can log a one-liner.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FixupOutcome {
     /// The project needs no share fixup (neither Magento nor `WordPress`).
     NotApplicable,
     /// The fixup was already in place — nothing to do.
     AlreadyInstalled,
-    /// The Magento `Bougie_Share` module was (re)deployed and the caches that
-    /// would hide its plugins cleared. `warnings` says what still needs doing
-    /// by hand, if anything.
-    Installed { warnings: Vec<String> },
+    /// The Magento `Bougie_Share` module was (re)deployed; the config cache was
+    /// flushed so its plugin takes effect.
+    Installed,
     /// The `WordPress` `bougie-share.php` must-use plugin was (re)written.
     InstalledWordPress,
 }
@@ -129,21 +99,17 @@ pub fn ensure(project: &Path) -> Result<FixupOutcome> {
     let enabled_now = enable_in_env_php(project)?;
 
     if files_changed || enabled_now {
-        // The plugin lists Magento compiled (generated code, config cache)
-        // predate the module or this version of it; clear them so the next
-        // request rebuilds them with its plugins. Best-effort: a failure here
-        // shouldn't sink the share, so it becomes a warning to act on.
-        let mut warnings = Vec::new();
-        if let Some(w) = clear_stale_generated(project) {
-            warnings.push(w);
-        }
+        // The plugin list Magento compiled into the config cache predates our
+        // module; flush so the next request rebuilds it and applies the plugin.
+        // Best-effort: a warm cache we couldn't flush shouldn't sink the share —
+        // a cold cache needs no flush, and the user can flush by hand otherwise.
         if let Err(e) = magento::cache_flush(project) {
-            warnings.push(format!(
-                "installed the Bougie_Share module but `bin/magento cache:flush` failed ({e:#}); \
+            tracing::warn!(
+                "installed the Bougie_Share module but `bin/magento cache:flush` failed ({e}); \
                  if share URLs look wrong, run `bougie run -- bin/magento cache:flush`"
-            ));
+            );
         }
-        Ok(FixupOutcome::Installed { warnings })
+        Ok(FixupOutcome::Installed)
     } else {
         Ok(FixupOutcome::AlreadyInstalled)
     }
@@ -159,7 +125,7 @@ fn ensure_wordpress(mu_plugins: &Path) -> Result<FixupOutcome> {
     }
     fs::create_dir_all(mu_plugins)
         .wrap_err_with(|| format!("creating {}", mu_plugins.display()))?;
-    write_project_file(&dest, WORDPRESS_PLUGIN)?;
+    fs::write(&dest, WORDPRESS_PLUGIN).wrap_err_with(|| format!("writing {}", dest.display()))?;
     Ok(FixupOutcome::InstalledWordPress)
 }
 
@@ -199,36 +165,6 @@ fn composer_mu_plugins_dir(project: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Remove [`STALE_GENERATED`] so Magento regenerates it with the module's
-/// plugins. Under a full `setup:di:compile` (production) Magento can't
-/// regenerate missing classes, so leave it and say to recompile instead.
-/// Returns a warning when something is left for the user to do.
-fn clear_stale_generated(project: &Path) -> Option<String> {
-    if project.join("generated/metadata/global.php").is_file() {
-        return Some(
-            "installed the Bougie_Share module, but this store runs compiled DI; run \
-             `bougie run -- bin/magento setup:di:compile` for share URLs to work"
-                .to_owned(),
-        );
-    }
-    let mut failed = Vec::new();
-    for rel in STALE_GENERATED {
-        let path = project.join(rel);
-        match fs::remove_dir_all(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => failed.push(format!("{} ({e})", path.display())),
-        }
-    }
-    (!failed.is_empty()).then(|| {
-        format!(
-            "installed the Bougie_Share module but couldn't clear generated code: {}; \
-             remove it by hand if share URLs look wrong",
-            failed.join(", ")
-        )
-    })
-}
-
 /// A project is Magento if it ships the `bin/magento` CLI entrypoint.
 fn is_magento(project: &Path) -> bool {
     project.join("bin/magento").is_file()
@@ -249,7 +185,7 @@ fn write_module_files(project: &Path) -> Result<bool> {
             fs::create_dir_all(parent)
                 .wrap_err_with(|| format!("creating {}", parent.display()))?;
         }
-        write_project_file(&dest, contents)?;
+        fs::write(&dest, contents).wrap_err_with(|| format!("writing {}", dest.display()))?;
         changed = true;
     }
     Ok(changed)
@@ -269,20 +205,8 @@ fn enable_in_env_php(project: &Path) -> Result<bool> {
     let Some(updated) = with_module_enabled(&content) else {
         return Ok(false); // already listed — leave the user's value untouched
     };
-    write_project_file(&path, updated)?;
+    fs::write(&path, updated).wrap_err_with(|| format!("writing {}", path.display()))?;
     Ok(true)
-}
-
-/// Replace a file in the served project atomically, keeping its mode.
-/// The site is live while `share` runs: PHP reads `env.php`, the mu-plugin
-/// and module files on every request, so an in-place truncate could serve
-/// a request from an empty file, and a kill mid-write left the shop broken.
-fn write_project_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
-    let opts = bougie_fs::atomic::Options {
-        mode: bougie_fs::atomic::Mode::Preserve,
-        sync: false,
-    };
-    bougie_fs::atomic::write_with(path, contents, opts)
 }
 
 /// Pure transform: return `env.php` contents with `'Bougie_Share' => 1` added to
@@ -385,35 +309,6 @@ mod tests {
     fn touch(path: &Path, body: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, body).unwrap();
-    }
-
-    #[test]
-    fn clears_generated_code_that_hides_the_plugins() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path();
-        let cached = p.join("generated/metadata/staticcache/global_compiled_plugins.php");
-        let interceptor = p.join("generated/code/Magento/Store/Model/Store/Interceptor.php");
-        let unrelated = p.join("generated/code/Magento/Catalog/Model/Product/Interceptor.php");
-        for f in [&cached, &interceptor, &unrelated] {
-            touch(f, "<?php");
-        }
-        assert_eq!(clear_stale_generated(p), None);
-        assert!(!cached.exists() && !interceptor.exists());
-        assert!(unrelated.exists(), "only the affected classes are cleared");
-        // Nothing left to clear is fine too.
-        assert_eq!(clear_stale_generated(p), None);
-    }
-
-    #[test]
-    fn compiled_di_is_left_alone_with_a_warning() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path();
-        let interceptor = p.join("generated/code/Magento/Store/Model/Store/Interceptor.php");
-        touch(&interceptor, "<?php");
-        touch(&p.join("generated/metadata/global.php"), "<?php");
-        let warning = clear_stale_generated(p).expect("a warning");
-        assert!(warning.contains("setup:di:compile"), "{warning}");
-        assert!(interceptor.exists(), "production can't regenerate it");
     }
 
     #[test]

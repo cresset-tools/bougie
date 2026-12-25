@@ -5,8 +5,4 @@
         <plugin name="bougie_share_request_relative_base_url"
                 type="Bougie\Share\Plugin\RequestRelativeBaseUrl"/>
     </type>
-    <type name="Magento\Backend\App\Area\FrontNameResolver">
-        <plugin name="bougie_share_bougie_host_is_backend"
-                type="Bougie\Share\Plugin\BougieHostIsBackend"/>
-    </type>
 </config>

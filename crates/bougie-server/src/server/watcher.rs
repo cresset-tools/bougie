@@ -410,17 +410,14 @@ async fn apply_touch(
 }
 
 async fn apply_version_input(pools: &Arc<PoolManager>, project: &Path) {
-    let new_resolved = read_project_resolved(project).ok().map(|(v, f)| {
-        let install = bougie_fs::store::project_install_dir(pools.bougie_paths(), project, &v, &f);
-        (v, f, install)
-    });
+    let new_resolved = read_project_resolved(project).ok();
     let pids = pools.pids().await;
     let existing = pids
         .iter()
         .find(|(k, _)| k.project == project)
-        .map(|(k, _)| (k.version.clone(), k.flavor.clone(), k.install.clone()));
+        .map(|(k, _)| (k.version.clone(), k.flavor.clone()));
     let version_changed = match (&new_resolved, &existing) {
-        (Some(new), Some(old)) => new != old,
+        (Some((nv, nf)), Some((ov, of))) => (nv, nf) != (ov, of),
         (None, _) | (_, None) => false,
     };
     if version_changed {

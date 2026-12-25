@@ -700,7 +700,6 @@ mod tests {
             yanked,
             yanked_reason: None,
             frozen,
-            features: vec![],
         }
     }
 
@@ -988,9 +987,9 @@ mod tests {
     #[test]
     fn audit_drift_quiet_when_sets_match() {
         let entry = synthetic_entry("rabbitmq", &["erlang"]);
-        // The catalog's `erlang` entry pins 27.3.4.20 — match it in
+        // The catalog's `erlang` entry pins 27.3.4.11 — match it in
         // the manifest to avoid a spurious version-drift warning.
-        let manifest = tool_manifest_with_requires("rabbitmq", &[("erlang", "27.3.4.20")]);
+        let manifest = tool_manifest_with_requires("rabbitmq", &[("erlang", "27.3.4.11")]);
         let warnings = audit_catalog_drift(&entry, &manifest);
         assert!(warnings.is_empty(), "{warnings:?}");
     }
