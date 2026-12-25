@@ -3171,7 +3171,7 @@ fn format_version_list(versions: impl IntoIterator<Item = String>) -> String {
 /// trailing `@<stability>` flag. Returns `(body, Some(stability))` or
 /// `(input, None)` when no flag is present. Composer's grammar puts
 /// the flag at the end after a literal `@`, e.g. `"^1.0@dev"`.
-fn split_stability_flag(raw: &str) -> (&str, Option<Stability>) {
+pub fn split_stability_flag(raw: &str) -> (&str, Option<Stability>) {
     if let Some(idx) = raw.rfind('@') {
         let suffix = &raw[idx + 1..];
         if let Some(stab) = Stability::parse(suffix) {
@@ -3350,21 +3350,6 @@ impl DependencyProvider for ResolveProvider {
         // "fewer candidates first" heuristic decides them early.
         if is_platform(name.as_str()) {
             return std::cmp::Reverse(u32::from(self.platform.models(name.as_str())));
-        }
-        // A virtual name (only stand-ins via `provide`/`replace`, no
-        // package of its own) is decided after everything else. Its
-        // candidates are few, so "fewer candidates first" would decide
-        // it early, before every package that requires it has added
-        // its constraint. pubgrub never revisits that decision: it
-        // rejects the later requirer's versions one by one instead.
-        // `openai-php/client` >=0.4 requires
-        // `psr/http-client-implementation ^1.0.1`; deciding the virtual
-        // first picked guzzle's `1.0` and pushed openai down to 0.3.5.
-        // Decided last, the virtual sees every constraint, and a
-        // wildcard provider (`php-http/discovery` provides it at `*`)
-        // can still stand in.
-        if self.is_virtual_only(name.as_str()) {
-            return std::cmp::Reverse(u32::MAX - 1);
         }
         // Peek the already-populated caches; never fetch from
         // `prioritize`. pubgrub calls this constantly (every time the
@@ -3556,29 +3541,6 @@ impl ResolveProvider {
     /// virtuals merged from `virtual_providers`). The latter
     /// approximates what `versions_for` would synthesize once it's
     /// asked; close enough for an ordering heuristic.
-    /// Whether `name` has no package of its own, only packages that
-    /// `provide` or `replace` it. Reads the caches only, like
-    /// [`Self::priority_count`].
-    fn is_virtual_only(&self, name: &str) -> bool {
-        let has_real = self
-            .cache
-            .borrow()
-            .get(name)
-            .is_some_and(|entries| !entries.is_empty());
-        if has_real {
-            return false;
-        }
-        self.virtual_providers
-            .borrow()
-            .get(name)
-            .is_some_and(|e| !e.is_empty())
-            || self
-                .virtual_wildcards
-                .borrow()
-                .get(name)
-                .is_some_and(|e| !e.is_empty())
-    }
-
     fn priority_count(&self, name: &str, range: &ComposerRange) -> Option<u32> {
         if let Some(entries) = self.merged_cache.borrow().get(name) {
             let n = entries.iter().filter(|(v, _)| range.contains(v)).count();
