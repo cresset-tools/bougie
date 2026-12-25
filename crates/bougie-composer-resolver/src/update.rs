@@ -3171,7 +3171,7 @@ fn format_version_list(versions: impl IntoIterator<Item = String>) -> String {
 /// trailing `@<stability>` flag. Returns `(body, Some(stability))` or
 /// `(input, None)` when no flag is present. Composer's grammar puts
 /// the flag at the end after a literal `@`, e.g. `"^1.0@dev"`.
-fn split_stability_flag(raw: &str) -> (&str, Option<Stability>) {
+pub fn split_stability_flag(raw: &str) -> (&str, Option<Stability>) {
     if let Some(idx) = raw.rfind('@') {
         let suffix = &raw[idx + 1..];
         if let Some(stab) = Stability::parse(suffix) {
