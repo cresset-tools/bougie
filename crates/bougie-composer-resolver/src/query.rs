@@ -41,14 +41,6 @@ use crate::metadata::{
 /// provider table, ready for per-package metadata fetches.
 type ProbedRepo = (Repo, RepoProtocol, Option<FxHashMap<String, String>>);
 
-/// One repository as [`latest_versions`] consults it: an HTTP repository
-/// with its probed protocol, or a path/vcs repo whose packages were read
-/// up front (canonical name -> pretty versions).
-enum Source {
-    Http(Box<ProbedRepo>),
-    Seeded(FxHashMap<String, Vec<String>>),
-}
-
 /// Lowercase a `vendor/name` for case-insensitive lookups. Composer
 /// treats package names case-insensitively on resolve but preserves the
 /// declared casing in the lockfile; every map key here is the lowered
@@ -322,15 +314,13 @@ pub fn funding(pkg: &LockPackage) -> &[LockFunding] {
     &pkg.funding
 }
 
-/// Every published version of each requested package (from a Composer
-/// repository, newest-first as Packagist serves them), keyed by the *queried* name (lowercased).
+/// Every published version of each requested package, newest-first as
+/// Packagist serves them, keyed by the *queried* name (lowercased).
 ///
 /// Reuses the resolver's existing blocking metadata fetcher and on-disk
 /// cache — no new network stack. Repositories and auth are read from
 /// the project's `composer.json` exactly as a resolve would, so private
-/// mirrors and `repositories` overrides are honored. Path and vcs
-/// repositories are read the way a resolve seeds them (from disk, or from
-/// a git clone), in their place in the priority order. A package not found
+/// mirrors and `repositories` overrides are honored. A package not found
 /// in any configured repo is simply absent from the returned map (not an
 /// error) — `outdated` reports such packages as "could not determine
 /// latest".
@@ -361,32 +351,22 @@ pub fn latest_versions(
     let client = build_client()?;
 
     // Probe each repo's protocol once; v1 repos also need their provider
-    // table loaded up front. Path and vcs repos aren't HTTP repositories:
-    // read their packages up front instead, the way a resolve seeds them,
-    // keeping their place in the priority order.
-    let mut probed: Vec<Source> = Vec::new();
+    // table loaded up front.
+    let mut probed: Vec<ProbedRepo> = Vec::new();
     for repo in repos {
-        if repo.seeds_candidates() {
-            let mut seeded: FxHashMap<String, Vec<String>> = FxHashMap::default();
-            for (name, version) in crate::update::seeded_repo_versions(paths, &repo, project_root) {
-                seeded.entry(canon(&name)).or_default().push(version);
-            }
-            probed.push(Source::Seeded(seeded));
-            continue;
-        }
         let (protocol, dist_mirrors) =
             probe_protocol(&client, &repo).unwrap_or((RepoProtocol::V2, Vec::new()));
         let table = match &protocol {
             RepoProtocol::V1(disc) => Some(load_v1_provider_table(&client, paths, &repo, disc)?),
             RepoProtocol::V2 => None,
         };
-        probed.push(Source::Http(Box::new((
+        probed.push((
             repo.clone()
                 .with_protocol(Some(protocol.clone()))
                 .with_dist_mirrors(dist_mirrors),
             protocol,
             table,
-        ))));
+        ));
     }
 
     let mut out: FxHashMap<String, Vec<String>> = FxHashMap::default();
@@ -394,19 +374,7 @@ pub fn latest_versions(
         let key = canon(name);
         // First repo that carries the package wins (Composer repository
         // priority order). Aggregate that repo's stable + dev versions.
-        for source in &probed {
-            let (repo, protocol, table) = match source {
-                Source::Seeded(seeded) => {
-                    if let Some(versions) = seeded.get(&key)
-                        && !versions.is_empty()
-                    {
-                        out.insert(key.clone(), versions.clone());
-                        break;
-                    }
-                    continue;
-                }
-                Source::Http(probed) => &**probed,
-            };
+        for (repo, protocol, table) in &probed {
             let mut versions =
                 fetch_versions(&client, paths, repo, protocol, table.as_ref(), name)?;
             if include_dev

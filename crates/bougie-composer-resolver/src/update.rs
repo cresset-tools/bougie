@@ -2485,50 +2485,6 @@ fn parse_path_repo(entry: &serde_json::Map<String, Value>) -> Result<PathRepoCon
     })
 }
 
-/// Every package a path or vcs repository offers, as `(name, pretty
-/// version)` pairs, read the same way the resolver seeds them (path
-/// repos from disk, vcs repos from a git clone). Empty for a Composer
-/// repository, and for a path or vcs repo that can't be read: like the
-/// resolver, a broken repo is warn-skipped rather than failing.
-pub(crate) fn seeded_repo_versions(
-    paths: &Paths,
-    repo: &Repo,
-    project_root: &Path,
-) -> Vec<(String, String)> {
-    match &repo.kind {
-        RepoKind::Composer => Vec::new(),
-        RepoKind::Path(cfg) => path_repo::expand_url(&cfg.url, project_root)
-            .iter()
-            .filter_map(
-                |dir| match path_repo::read_path_package(dir, cfg, project_root) {
-                    Ok(sp) => sp,
-                    Err(e) => {
-                        tracing::warn!(
-                            dir = %dir.display(), error = %e,
-                            "failed to read path package; skipping",
-                        );
-                        None
-                    }
-                },
-            )
-            .map(|sp| (sp.package.name, sp.package.version))
-            .collect(),
-        RepoKind::Vcs(cfg) => match vcs_repo::read_vcs_packages(paths, cfg) {
-            Ok(pkgs) => pkgs
-                .into_iter()
-                .map(|sp| (sp.package.name, sp.package.version))
-                .collect(),
-            Err(e) => {
-                tracing::warn!(
-                    url = %cfg.url, error = %e,
-                    "failed to read vcs repository; skipping",
-                );
-                Vec::new()
-            }
-        },
-    }
-}
-
 /// Parse a `{"type": "vcs"|"git"|"github"|..., "url": ...}` repository
 /// entry into a [`VcsRepoConfig`]. Only the clone `url` is read here;
 /// git refs are discovered later, when the resolver seeds vcs candidates
@@ -3351,6 +3307,21 @@ impl DependencyProvider for ResolveProvider {
         if is_platform(name.as_str()) {
             return std::cmp::Reverse(u32::from(self.platform.models(name.as_str())));
         }
+        // A virtual name (only stand-ins via `provide`/`replace`, no
+        // package of its own) is decided after everything else. Its
+        // candidates are few, so "fewer candidates first" would decide
+        // it early, before every package that requires it has added
+        // its constraint. pubgrub never revisits that decision: it
+        // rejects the later requirer's versions one by one instead.
+        // `openai-php/client` >=0.4 requires
+        // `psr/http-client-implementation ^1.0.1`; deciding the virtual
+        // first picked guzzle's `1.0` and pushed openai down to 0.3.5.
+        // Decided last, the virtual sees every constraint, and a
+        // wildcard provider (`php-http/discovery` provides it at `*`)
+        // can still stand in.
+        if self.is_virtual_only(name.as_str()) {
+            return std::cmp::Reverse(u32::MAX - 1);
+        }
         // Peek the already-populated caches; never fetch from
         // `prioritize`. pubgrub calls this constantly (every time the
         // partial solution changes), and pre-fetch has already closed
@@ -3541,6 +3512,29 @@ impl ResolveProvider {
     /// virtuals merged from `virtual_providers`). The latter
     /// approximates what `versions_for` would synthesize once it's
     /// asked; close enough for an ordering heuristic.
+    /// Whether `name` has no package of its own, only packages that
+    /// `provide` or `replace` it. Reads the caches only, like
+    /// [`Self::priority_count`].
+    fn is_virtual_only(&self, name: &str) -> bool {
+        let has_real = self
+            .cache
+            .borrow()
+            .get(name)
+            .is_some_and(|entries| !entries.is_empty());
+        if has_real {
+            return false;
+        }
+        self.virtual_providers
+            .borrow()
+            .get(name)
+            .is_some_and(|e| !e.is_empty())
+            || self
+                .virtual_wildcards
+                .borrow()
+                .get(name)
+                .is_some_and(|e| !e.is_empty())
+    }
+
     fn priority_count(&self, name: &str, range: &ComposerRange) -> Option<u32> {
         if let Some(entries) = self.merged_cache.borrow().get(name) {
             let n = entries.iter().filter(|(v, _)| range.contains(v)).count();
